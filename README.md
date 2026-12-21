@@ -185,6 +185,21 @@ adb install -r app/build/outputs/apk/release/app-release.apk
 
 Or send the file to the phone and open it there; Android asks once whether apps from this source may be installed.
 
+**Offer it from your server.** This puts the app where everyone can get it:
+
+```bash
+deploy/publish-app.sh
+```
+
+It copies the signed file to `/opt/familychat/app/` on the machine (with a small description: version, size,
+checksum). From then on
+
+- `https://chat.example.com/download` is a page with the download and the steps to install it,
+- every invitation link shows the same download for people who do not have the app yet,
+- and the app on every phone finds a newer version by itself (see *Updating*).
+
+The server only hands the file out; it never builds or signs anything.
+
 ## 6. The first person, and everyone else
 
 The first person becomes the administrator. On the machine:
@@ -196,8 +211,9 @@ cd /opt/familychat && docker compose exec server java -jar /app/server.jar admin
 It prints a setup code that works once. Open the app, enter the code and a name.
 
 Everyone else is invited from inside the app: Menu → Invite people. That gives a link and a QR code; a link of the
-form `https://chat.example.com/i/…` opens the app directly once it is installed. A code is good for seven days and
-for one person.
+form `https://chat.example.com/i/…` opens the app directly once it is installed. On a phone without the app the
+link opens a page with the code, the download and the steps to install (if you published the app, see above).
+A code is good for seven days and for one person.
 
 Two members can compare the **security code** the app shows for their chat to be sure that nobody sits in between.
 
@@ -205,8 +221,14 @@ Two members can compare the **security code** the app shows for their chat to be
 
 Server: `deploy/deploy.sh` again. It restarts only these containers; the database and the files stay.
 
-App: raise `versionCode` and `versionName` in `app/build.gradle.kts`, build, install over the old one. New features
-only work between phones that both have the new version, so update all phones before using them.
+App: raise `versionCode` and `versionName` in `app/build.gradle.kts`, build, and run `deploy/publish-app.sh`.
+Each phone asks the server when the app is opened (at most every few hours) and shows **Update available** above
+the chats; one tap downloads the file, checks it against the published checksum and opens Android's installer.
+Android asks the person to confirm — the first time also to allow Family Chat to install apps — and it accepts only
+a file signed with your key. Settings → Version looks for an update at once. Phones with a version older than 0.5.0
+do not know how to update themselves: give them the app once more (USB, or the `/download` page).
+
+New features only work between phones that both have the new version, so let everyone update before using them.
 
 ## 8. Looking after it
 

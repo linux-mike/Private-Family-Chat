@@ -59,3 +59,9 @@ import kotlinx.serialization.Serializable
  */
 @Serializable
 data class TurnServers(val urls: List<String>, val username: String, val credential: String, val ttlSeconds: Long)
+
+/**
+ * The app as the server offers it for download: what a phone compares with its own version, and what the
+ * downloaded file must look like ([sha256] in hex, [size] in bytes).
+ */
+@Serializable data class AppRelease(val versionCode: Int, val versionName: String, val sha256: String, val size: Long)

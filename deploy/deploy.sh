@@ -13,7 +13,7 @@ HOST="${FC_SSH_HOST:?set FC_SSH_HOST in deploy/deploy.env (see the top of this s
 SSH="ssh -o BatchMode=yes -o ClearAllForwardings=yes $HOST"
 
 ./gradlew :server:shadowJar :tools:peer:shadowJar --console=plain -q
-$SSH 'mkdir -p /opt/familychat && chmod 750 /opt/familychat'
+$SSH 'mkdir -p /opt/familychat/app && chmod 750 /opt/familychat'
 rsync -a -e "ssh -o BatchMode=yes -o ClearAllForwardings=yes" \
   deploy/Dockerfile deploy/docker-compose.yml deploy/check-relay.sh \
   server/build/libs/familychat-server.jar tools/peer/build/libs/familychat-peer.jar \

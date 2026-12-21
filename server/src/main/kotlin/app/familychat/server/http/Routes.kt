@@ -83,11 +83,35 @@ private fun uuidOrNull(s: String?): UUID? = s?.let { runCatching { UUID.fromStri
 fun Route.apiRoutes(deps: Deps) {
     get("/v1/health") { call.respond(buildJsonObject { put("ok", true) }) }
 
+    fun io.ktor.server.application.ApplicationCall.pageHeaders() {
+        response.header("X-Content-Type-Options", "nosniff")
+        response.header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
+        response.header("Referrer-Policy", "no-referrer")
+    }
+
     get("/i/{code}") {
+        call.pageHeaders()
+        call.respondText(InvitePage.render(call.parameters["code"].orEmpty(), io { deps.appFiles.release() }), ContentType.Text.Html)
+    }
+
+    // The app itself, for people who do not have it yet and for phones that update. One fixed file: nothing in the
+    // request chooses what is read.
+    get("/download") {
+        val release = io { deps.appFiles.release() } ?: throw ApiException(HttpStatusCode.NotFound, "not_found", "no app is offered here")
+        call.pageHeaders()
+        call.respondText(InvitePage.download(release), ContentType.Text.Html)
+    }
+
+    get("/v1/app/release") {
+        call.respond(io { deps.appFiles.release() } ?: throw ApiException(HttpStatusCode.NotFound, "not_found", "no app is offered here"))
+    }
+
+    get("/app/familychat.apk") {
+        val (release, file) = io { deps.appFiles.published() } ?: throw ApiException(HttpStatusCode.NotFound, "not_found", "no app is offered here")
         call.response.header("X-Content-Type-Options", "nosniff")
-        call.response.header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
-        call.response.header("Referrer-Policy", "no-referrer")
-        call.respondText(InvitePage.render(call.parameters["code"].orEmpty()), ContentType.Text.Html)
+        call.response.header("Content-Disposition", "attachment; filename=\"FamilyChat-${release.versionName}.apk\"")
+        call.response.header("Cache-Control", "no-cache")
+        call.respond(io.ktor.server.http.content.LocalFileContent(file, ContentType("application", "vnd.android.package-archive")))
     }
 
     get("/v1/invites/{code}") {

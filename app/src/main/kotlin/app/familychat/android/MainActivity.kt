@@ -39,7 +39,7 @@ import app.familychat.android.sync.ConnectionService
 import app.familychat.android.sync.Notifier
 import app.familychat.android.ui.admin.InviteScreen
 import app.familychat.android.ui.chat.ChatScreen
-import app.familychat.android.ui.chats.ChatListScreen
+import app.familychat.android.ui.home.HomeScreen
 import app.familychat.android.ui.members.ContactScreen
 import app.familychat.android.ui.members.MembersScreen
 import app.familychat.android.ui.onboarding.OnboardingScreen
@@ -85,6 +85,8 @@ class MainActivity : ComponentActivity() {
         // If Android refused the background start earlier, the app being visible makes it allowed now.
         val container = (application as FamilyChatApp).container
         if (container.session.value is Session.Active) ConnectionService.start(this)
+        // Updates come from the server, not a store: look for one when the app is opened (at most every few hours).
+        container.scope.launch { container.updater.check() }
         // A call is ringing and the app was opened by hand (its notifications may be switched off, so there was no
         // banner to tap): the call comes first.
         if (container.calls.state.value?.let { !it.over && it.phase == CallPhase.RINGING_HERE } == true) CallActivity.show(this)
@@ -122,9 +124,9 @@ private fun MainNav(account: AccountEntity, chatToOpen: String?, onChatOpened: (
     val back: () -> Unit = { nav.popBackStack() }
     NavHost(nav, startDestination = "chats") {
         composable("chats") {
-            ChatListScreen(account.isAdmin, onOpenChat = ::openChat, onNewChat = { nav.navigate("members") }, onNewGroup = { nav.navigate("newgroup") },
+            HomeScreen(account.isAdmin, onOpenChat = ::openChat, onNewChat = { nav.navigate("members") }, onNewGroup = { nav.navigate("newgroup") },
                 onProfile = { nav.navigate("profile") }, onInvite = { nav.navigate("invite") }, onSettings = { nav.navigate("settings") },
-                onCalls = { nav.navigate("calls") })
+                onNewCall = { nav.navigate("newcall") })
         }
         composable("chat/{id}") { entry ->
             val id = entry.arguments?.getString("id").orEmpty()
@@ -152,7 +154,7 @@ private fun MainNav(account: AccountEntity, chatToOpen: String?, onChatOpened: (
             MediaViewerScreen(entry.arguments?.getString("id").orEmpty(), entry.arguments?.getString("direction") == "out",
                 entry.arguments?.getString("message").orEmpty(), onBack = back)
         }
-        composable("calls") { app.familychat.android.ui.calls.CallsScreen(onBack = back, onOpenChat = ::openChat) }
+        composable("newcall") { app.familychat.android.ui.calls.NewCallScreen(onBack = back) }
         composable("profile") { ProfileScreen(account, onBack = back) }
         composable("invite") { InviteScreen(onBack = back) }
         composable("settings") { SettingsScreen(onBack = back) }

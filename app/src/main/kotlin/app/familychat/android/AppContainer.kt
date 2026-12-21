@@ -1,5 +1,6 @@
 package app.familychat.android
 
+import app.familychat.android.update.Updater
 import app.familychat.android.call.Calls
 import app.familychat.core.call.CallEngine
 import app.familychat.core.call.CallOutcome
@@ -104,6 +105,8 @@ class AppContainer(private val app: Application) {
     // ---- files
 
     val calls = Calls(app, this)
+    val updater = Updater(java.io.File(app.cacheDir, "update"), BuildConfig.VERSION_CODE, scope,
+        android.os.SystemClock::elapsedRealtime, release = { api.appRelease() }, download = { to, max, progress -> api.downloadApp(to, max, progress) })
     val files = MediaFiles(app)
     val voiceRecorder = VoiceRecorder(app, files)
     val voicePlayer = VoicePlayer()

@@ -135,9 +135,10 @@ backup rows marked E belong to step I.
 | WhatsApp | Here |
 |---|---|
 | One-to-one voice and video, end-to-end encrypted | done (0.4.0) |
-| Ringing on the lock screen, accept/decline/reply with message | ringing, accept, decline done (0.4.0); reply with message C3 |
+| Ringing on the lock screen, swipe up to accept / decline / reply with message | done (0.4.0; swipe and reply with message 0.5.0) |
 | Speaker, mute, camera flip, camera off, switch voice↔video, picture-in-picture | done (0.4.0) except picture-in-picture and choosing a Bluetooth device: C3 |
-| Calls tab with history, missed-call notification | done (0.4.0): the list is behind the phone icon above the chats (tabs come with Status, F) |
+| Tabs at the bottom (Chats, Updates, Calls), swipe between them, unread and missed counts | Chats and Calls done (0.5.0); the Updates tab comes with Status (F); Communities is out of scope |
+| Calls tab with history, new call, missed-call notification | done (0.5.0) |
 | Group calls up to 32, join a running call, add people | C2: up to 8 people, phone to phone (no media server; see the calls design) |
 | Call links, scheduled calls, silent group calls | C3 |
 | Screen sharing, emoji reactions, raise hand | C3 |
@@ -178,7 +179,7 @@ backup rows marked E belong to step I.
 
 | WhatsApp | Here |
 |---|---|
-| Download page and updates | E (own page and in-app update instead of an app store) |
+| Download page and updates | done (0.5.0): `/download` and the invitation page offer the app; the app updates itself from the own server |
 | Move chats to a new phone by QR | E |
 | Storage management (largest files, per chat) | E |
 | Export chat | E |

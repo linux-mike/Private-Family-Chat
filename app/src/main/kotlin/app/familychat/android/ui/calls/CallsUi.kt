@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -31,6 +32,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -113,50 +115,82 @@ fun CallLine(m: ChatMessage, onCall: (video: Boolean) -> Unit) {
     }
 }
 
+/** How many calls were missed since the list of calls was last looked at ([seenAt]: the newest call it showed then). */
+fun missedSince(calls: List<ChatMessage>, seenAt: Long): Int =
+    calls.count { m -> !m.outgoing && m.sentAt > seenAt && CallRecord.parse(m.body)?.outcome == CallOutcome.MISSED }
+
 /** Every call made, taken or missed, newest first. */
 @Composable
-fun CallsScreen(onBack: () -> Unit, onOpenChat: (String) -> Unit) {
+fun CallsList(modifier: Modifier = Modifier, onOpenChat: (String) -> Unit) {
     val c = container()
     val context = LocalContext.current
     val calls by c.messages.calls().collectAsStateWithLifecycle(initialValue = null)
     val people by c.contacts.byId().collectAsStateWithLifecycle(initialValue = emptyMap())
-    Scaffold(topBar = { BackTopBar(stringResource(R.string.calls_title), onBack) }) { pad ->
-        val list = calls
-        if (list != null && list.isEmpty()) {
-            Box(Modifier.fillMaxSize().padding(pad).padding(32.dp), contentAlignment = Alignment.Center) {
-                Text(stringResource(R.string.calls_empty), textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            return@Scaffold
+    val list = calls
+    if (list != null && list.isEmpty()) {
+        Box(modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+            Text(stringResource(R.string.calls_empty), textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        LazyColumn(Modifier.fillMaxSize().padding(pad)) {
-            items(list.orEmpty(), key = { "${it.peerUserId}/${it.outgoing}/${it.id}" }) { m ->
-                val r = CallRecord.parse(m.body) ?: return@items
-                val person = people[m.peerUserId]
-                val name = person?.displayName ?: stringResource(R.string.unknown_name)
-                val wasMissed = missed(r, m.outgoing)
-                val day = Instant.ofEpochMilli(m.sentAt).atZone(ZoneId.systemDefault()).toLocalDate()
-                val whenText = when (day) {
-                    LocalDate.now() -> stringResource(R.string.today)
-                    LocalDate.now().minusDays(1) -> stringResource(R.string.yesterday)
-                    else -> dateFmt.format(day)
-                } + ", " + time(m.sentAt)
-                val direction = stringResource(if (wasMissed) R.string.calls_missed else if (m.outgoing) R.string.calls_outgoing else R.string.calls_incoming)
-                Row(Modifier.fillMaxWidth().clickable { onOpenChat(m.peerUserId) }.padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Avatar(m.peerUserId, name, person?.avatarVersion ?: 0)
-                    Column(Modifier.weight(1f)) {
-                        Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium,
-                            color = if (wasMissed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(if (wasMissed) Icons.AutoMirrored.Filled.CallMissed else if (m.outgoing) Icons.AutoMirrored.Filled.CallMade else Icons.AutoMirrored.Filled.CallReceived,
-                                direction, tint = if (wasMissed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(whenText + if (r.outcome == CallOutcome.ANSWERED) " · " + callDuration(r.seconds) else "", maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
+        return
+    }
+    LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 88.dp)) {   // room for the round button
+        items(list.orEmpty(), key = { "${it.peerUserId}/${it.outgoing}/${it.id}" }) { m ->
+            val r = CallRecord.parse(m.body) ?: return@items
+            val person = people[m.peerUserId]
+            val name = person?.displayName ?: stringResource(R.string.unknown_name)
+            val wasMissed = missed(r, m.outgoing)
+            val day = Instant.ofEpochMilli(m.sentAt).atZone(ZoneId.systemDefault()).toLocalDate()
+            val whenText = when (day) {
+                LocalDate.now() -> stringResource(R.string.today)
+                LocalDate.now().minusDays(1) -> stringResource(R.string.yesterday)
+                else -> dateFmt.format(day)
+            } + ", " + time(m.sentAt)
+            val direction = stringResource(if (wasMissed) R.string.calls_missed else if (m.outgoing) R.string.calls_outgoing else R.string.calls_incoming)
+            Row(Modifier.fillMaxWidth().clickable { onOpenChat(m.peerUserId) }.padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                Avatar(m.peerUserId, name, person?.avatarVersion ?: 0)
+                Column(Modifier.weight(1f)) {
+                    Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium,
+                        color = if (wasMissed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(if (wasMissed) Icons.AutoMirrored.Filled.CallMissed else if (m.outgoing) Icons.AutoMirrored.Filled.CallMade else Icons.AutoMirrored.Filled.CallReceived,
+                            direction, tint = if (wasMissed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(whenText + if (r.outcome == CallOutcome.ANSWERED) " · " + callDuration(r.seconds) else "", maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    if (person != null && !person.removed) IconButton(onClick = { CallActivity.call(context, m.peerUserId, r.video) }) {
-                        Icon(if (r.video) Icons.Filled.Videocam else Icons.Filled.Call, stringResource(if (r.video) R.string.call_video else R.string.call_voice), tint = MaterialTheme.colorScheme.primary)
+                }
+                if (person != null && !person.removed) IconButton(onClick = { CallActivity.call(context, m.peerUserId, r.video) }) {
+                    Icon(if (r.video) Icons.Filled.Videocam else Icons.Filled.Call, stringResource(if (r.video) R.string.call_video else R.string.call_voice), tint = MaterialTheme.colorScheme.primary)
+                }
+            }
+        }
+    }
+}
+
+/** Whom to call: everyone on the server, with a button for a voice call and one for a video call. */
+@Composable
+fun NewCallScreen(onBack: () -> Unit) {
+    val c = container()
+    val context = LocalContext.current
+    val members by c.contacts.contacts().collectAsStateWithLifecycle(initialValue = null)
+    LaunchedEffect(Unit) { c.refreshMembers() }
+    Scaffold(topBar = { BackTopBar(stringResource(R.string.new_call), onBack) }) { pad ->
+        val list = members
+        if (list != null && list.isEmpty()) {
+            Text(stringResource(R.string.members_empty), Modifier.fillMaxSize().padding(pad).padding(32.dp), textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else LazyColumn(Modifier.fillMaxSize().padding(pad)) {
+            items(list.orEmpty(), key = { it.userId }) { m ->
+                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Avatar(m.userId, m.displayName, m.avatarVersion)
+                    Spacer(Modifier.width(12.dp))
+                    Text(m.displayName, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    IconButton(onClick = { CallActivity.call(context, m.userId, false); onBack() }) {
+                        Icon(Icons.Filled.Call, stringResource(R.string.call_voice_person, m.displayName), tint = MaterialTheme.colorScheme.primary)
+                    }
+                    IconButton(onClick = { CallActivity.call(context, m.userId, true); onBack() }) {
+                        Icon(Icons.Filled.Videocam, stringResource(R.string.call_video_person, m.displayName), tint = MaterialTheme.colorScheme.primary)
                     }
                 }
             }

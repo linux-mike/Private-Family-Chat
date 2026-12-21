@@ -43,10 +43,13 @@ services:
       FC_TURN_HOST: ${FC_TURN_HOST:-}
       FC_TURN_PORT: "3479"
       FC_TURN_SECRET: ${FC_TURN_SECRET:-}
+      # The app for download and for updates: put there by deploy/publish-app.sh, read-only for the server.
+      FC_APP_DIR: /data/app
     ports:
       - "127.0.0.1:${FC_HOST_PORT:-3920}:8080"   # loopback only; host nginx terminates TLS
     volumes:
       - familychat_media:/data/media
+      - ./app:/data/app:ro
     networks: [internal]
     mem_limit: 768m
     read_only: true

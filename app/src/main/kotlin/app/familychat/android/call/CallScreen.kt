@@ -19,6 +19,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.automirrored.filled.Message
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.window.Dialog
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Lock
@@ -76,12 +84,15 @@ fun callDuration(seconds: Int): String {
 }
 
 @Composable
-fun CallScreen(state: CallState?, calls: Calls, starting: Boolean, onAccept: () -> Unit, onCamera: (Boolean) -> Unit, onGone: () -> Unit) {
+fun CallScreen(state: CallState?, calls: Calls, starting: Boolean, onAccept: () -> Unit, onCamera: (Boolean) -> Unit, onGone: () -> Unit,
+               /** Decline with a message: one of the ready ones, or null to write one in the chat. */
+               onReply: (String?) -> Unit = {}) {
     // The screen opens before the call exists: while it is being started (Android may be asking for the microphone
     // or camera, for as long as the person takes) it waits. With no call and none on the way, it closes.
     LaunchedEffect(state == null, starting) { if (state == null && !starting) { delay(1200); onGone() } }
     val s = state ?: run { Box(Modifier.fillMaxSize().background(CallBackground)); return }
 
+    var replying by remember(s.callId) { mutableStateOf(false) }
     val c = container()
     val contact by c.contacts.flow(s.peerUserId).collectAsStateWithLifecycle(initialValue = null)
     val name = contact?.displayName ?: stringResource(R.string.unknown_name)
@@ -142,10 +153,7 @@ fun CallScreen(state: CallState?, calls: Calls, starting: Boolean, onAccept: () 
 
             when {
                 s.over -> Spacer(Modifier.height(72.dp))
-                s.phase == CallPhase.RINGING_HERE -> Row(Modifier.fillMaxWidth().padding(bottom = 24.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    Labelled(stringResource(R.string.call_decline)) { Round(Icons.Filled.CallEnd, stringResource(R.string.call_decline), Decline, Color.White, big = true) { calls.decline() } }
-                    Labelled(stringResource(R.string.call_accept)) { Round(if (s.video) Icons.Filled.Videocam else Icons.Filled.Call, stringResource(R.string.call_accept), Accept, Color.White, big = true, onClick = onAccept) }
-                }
+                s.phase == CallPhase.RINGING_HERE -> Ringing(s.video, onDecline = { calls.decline() }, onAccept = onAccept, onMessage = { replying = true })
                 else -> Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(Color.Black.copy(alpha = 0.35f)).padding(vertical = 12.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
                     Toggle(Icons.AutoMirrored.Filled.VolumeUp, stringResource(if (speaker) R.string.call_speaker_off else R.string.call_speaker_on), on = speaker) { calls.audio.setSpeaker(!speaker) }
@@ -164,8 +172,56 @@ fun CallScreen(state: CallState?, calls: Calls, starting: Boolean, onAccept: () 
         }
     }
 
+    if (replying && s.phase == CallPhase.RINGING_HERE) QuickReplies(onDismiss = { replying = false }) { text -> replying = false; onReply(text) }
+
     // After a call ended the screen stays for a moment, saying why, and then closes.
     LaunchedEffect(s.callId, s.over) { if (s.over) { delay(if (s.end == CallEnd.BUSY) 3200 else 1700); calls.dismiss(); onGone() } }
+}
+
+/**
+ * A call is ringing here. As on WhatsApp the three choices are swiped upwards, so that picking the phone up or
+ * pulling it out of a pocket answers nothing.
+ */
+@Composable
+private fun Ringing(video: Boolean, onDecline: () -> Unit, onAccept: () -> Unit, onMessage: () -> Unit) {
+    var nudge by remember { mutableIntStateOf(0) }
+    val hint = stringResource(R.string.call_swipe_hint)
+    Column(Modifier.fillMaxWidth().padding(bottom = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        // Said aloud when a button was only tapped.
+        Text(hint, color = Color.White.copy(alpha = if (nudge > 0) 1f else 0.75f), style = MaterialTheme.typography.labelLarge,
+            modifier = Modifier.semantics { if (nudge > 0) liveRegion = LiveRegionMode.Polite })
+        Spacer(Modifier.height(4.dp))
+        Icon(Icons.Filled.KeyboardArrowUp, null, tint = Color.White.copy(alpha = 0.75f), modifier = Modifier.size(28.dp))
+        Spacer(Modifier.height(18.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.Bottom) {
+            Labelled(stringResource(R.string.call_decline)) {
+                SwipeUpButton(Icons.Filled.CallEnd, stringResource(R.string.call_decline), Decline, size = 64.dp, onTap = { nudge++ }, onFire = onDecline)
+            }
+            Labelled(stringResource(R.string.call_accept)) {
+                SwipeUpButton(if (video) Icons.Filled.Videocam else Icons.Filled.Call, stringResource(R.string.call_accept), Accept, size = 76.dp, beckon = true, onTap = { nudge++ }, onFire = onAccept)
+            }
+            Labelled(stringResource(R.string.call_message)) {
+                SwipeUpButton(Icons.AutoMirrored.Filled.Message, stringResource(R.string.call_message_long), Color.White.copy(alpha = 0.2f), size = 64.dp, onTap = { nudge++ }, onFire = onMessage)
+            }
+        }
+    }
+}
+
+/** Declining with a word: a few ready messages, or the chat to write one. */
+@Composable
+private fun QuickReplies(onDismiss: () -> Unit, onPick: (String?) -> Unit) {
+    val ready = listOf(R.string.call_reply_1, R.string.call_reply_2, R.string.call_reply_3, R.string.call_reply_4).map { stringResource(it) }
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface) {
+            Column(Modifier.padding(vertical = 12.dp)) {
+                Text(stringResource(R.string.call_reply_title), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp))
+                for (text in ready) Text(text, style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.fillMaxWidth().clickable(role = Role.Button) { onPick(text) }.padding(horizontal = 24.dp, vertical = 14.dp))
+                Text(stringResource(R.string.call_reply_custom), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.fillMaxWidth().clickable(role = Role.Button) { onPick(null) }.padding(horizontal = 24.dp, vertical = 14.dp))
+            }
+        }
+    }
 }
 
 @Composable

@@ -22,6 +22,8 @@ data class Config(
     val turnPort: Int = 3479,
     val turnSecret: String? = null,
     val turnTtlSeconds: Long = 6 * 3600,
+    /** A folder with the app for download (`familychat.apk` and `version.json`); without it none is offered. */
+    val appDir: String? = null,
 ) {
     override fun toString() = "Config(dbUrl=$dbUrl, publicUrl=$publicUrl, bindHost=$bindHost, port=$port)"
 
@@ -42,6 +44,7 @@ data class Config(
                 turnHost = env["FC_TURN_HOST"]?.takeIf { it.isNotBlank() },
                 turnPort = env["FC_TURN_PORT"]?.takeIf { it.isNotBlank() }?.toInt() ?: 3479,
                 turnSecret = env["FC_TURN_SECRET"]?.takeIf { it.isNotBlank() },
+                appDir = env["FC_APP_DIR"]?.takeIf { it.isNotBlank() },
             )
         }
     }

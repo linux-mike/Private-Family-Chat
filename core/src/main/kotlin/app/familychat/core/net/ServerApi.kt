@@ -12,6 +12,7 @@ import app.familychat.protocol.RegisterResponse
 import app.familychat.protocol.ReplenishRequest
 import app.familychat.protocol.WireJson
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import okhttp3.MediaType.Companion.toMediaType
@@ -108,6 +109,38 @@ class ServerApi(
     }
 
     suspend fun deleteMedia(id: String) { raw("DELETE", "/v1/media/${enc(id)}") }
+
+    /** The app as the server offers it for download, or null if it offers none. Needs no account. */
+    suspend fun appRelease(): app.familychat.protocol.AppRelease? = try {
+        call("GET", "/v1/app/release")
+    } catch (e: ApiCallException) { if (e.status == 404) null else throw e }
+
+    /**
+     * Streams the app the server offers into [to]; [onProgress] hears how many bytes have arrived. Stops with
+     * [MediaRejectedException] as soon as there is more than [maxBytes].
+     */
+    suspend fun downloadApp(to: File, maxBytes: Long, onProgress: (Long) -> Unit = {}) = withContext(Dispatchers.IO) {
+        val job = coroutineContext
+        client.newCall(Request.Builder().url("$base/app/familychat.apk").get().build()).execute().use { resp ->
+            if (!resp.isSuccessful) throw failure(resp.code, resp.body.bytes())
+            if (resp.body.contentLength() > maxBytes) throw MediaRejectedException("the server's file is larger than announced")
+            resp.body.byteStream().use { input ->
+                to.outputStream().use { out ->
+                    val buf = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > maxBytes) throw MediaRejectedException("the server's file is larger than announced")
+                        job.ensureActive()   // given up meanwhile: stop here, not at the end of the file
+                        out.write(buf, 0, n)
+                        onProgress(total)
+                    }
+                }
+            }
+        }
+    }
 
     private fun authed(b: Request.Builder): Request = b.apply { tokenProvider()?.let { header("Authorization", "Bearer $it") } }.build()
 

@@ -31,6 +31,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import app.familychat.android.BuildConfig
+import android.widget.Toast
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import app.familychat.android.ui.update.UpdateBanner
 import app.familychat.android.R
 import app.familychat.android.ui.common.BackTopBar
 import app.familychat.android.ui.onboarding.batteryExempt
@@ -70,7 +74,18 @@ fun SettingsScreen(onBack: () -> Unit) {
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Entry(stringResource(R.string.settings_server), BuildConfig.SERVER_URL)
-            Entry(stringResource(R.string.settings_version), BuildConfig.VERSION_NAME)
+            val c = container()
+            val scope = rememberCoroutineScope()
+            Entry(stringResource(R.string.settings_version), stringResource(R.string.settings_version_check, BuildConfig.VERSION_NAME)) {
+                scope.launch {
+                    when (c.updater.check(force = true)) {
+                        true -> Unit   // the banner below says so
+                        false -> Toast.makeText(context, R.string.update_none, Toast.LENGTH_LONG).show()
+                        null -> Toast.makeText(context, R.string.update_unreachable, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+            UpdateBanner()
             Entry(stringResource(R.string.settings_licence), stringResource(R.string.settings_licence_body))
         }
     }

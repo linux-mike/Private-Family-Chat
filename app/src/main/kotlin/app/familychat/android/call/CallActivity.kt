@@ -51,7 +51,8 @@ class CallActivity : ComponentActivity() {
                 CallScreen(state, calls, starting = starting.value,
                     onAccept = ::accept,
                     onCamera = ::camera,
-                    onGone = { finishAndRemoveTask() })   // a finished call leaves no card in Recents that would dial again
+                    onGone = { finishAndRemoveTask() },   // a finished call leaves no card in Recents that would dial again
+                    onReply = ::reply)
             }
         }
         if (startsCall(intent, restored = savedInstanceState != null) || intent?.action == ACTION_ACCEPT && savedInstanceState == null) handle(intent)
@@ -90,6 +91,19 @@ class CallActivity : ComponentActivity() {
             if (s.camera && !camera) calls.setCamera(false)
             calls.accept()
         }
+    }
+
+    /** Declines the ringing call and tells the caller why: with [text], or — null — in the chat, which opens to write it. */
+    private fun reply(text: String?) {
+        val s = calls.state.value ?: return
+        if (s.phase != CallPhase.RINGING_HERE) return
+        val container = (application as FamilyChatApp).container
+        val chat = s.peerUserId
+        calls.decline()
+        if (text != null) { container.scope.launch { runCatching { container.sendText(s.peerUserId, text) } }; return }
+        // Writing needs the phone unlocked; Android asks for that before the chat shows.
+        getSystemService(KeyguardManager::class.java)?.takeIf { it.isKeyguardLocked }?.requestDismissKeyguard(this, null)
+        startActivity(Intent(this, app.familychat.android.MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra(app.familychat.android.sync.Notifier.EXTRA_PEER, chat))
     }
 
     /** The camera button. Turning it on may need the permission first. */

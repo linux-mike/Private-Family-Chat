@@ -27,6 +27,10 @@ class Calls(private val app: Application, private val container: AppContainer) {
     val alwaysRelay = MutableStateFlow(prefs.getBoolean(KEY_RELAY, false))
     fun setAlwaysRelay(on: Boolean) { prefs.edit().putBoolean(KEY_RELAY, on).apply(); alwaysRelay.value = on }
 
+    /** The newest call the list of calls showed when it was last looked at: missed calls after it are counted on the tab. */
+    val callsSeenAt = MutableStateFlow(prefs.getLong(KEY_CALLS_SEEN, 0L))
+    fun callsSeen(newest: Long) { if (newest > callsSeenAt.value) { prefs.edit().putLong(KEY_CALLS_SEEN, newest).apply(); callsSeenAt.value = newest } }
+
     val media = RtcMedia(app, turn = { container.api.turn() }, alwaysRelay = { alwaysRelay.value })
     val audio = CallAudio(app)
     val notifier = CallNotifier(app, container)
@@ -112,5 +116,5 @@ class Calls(private val app: Application, private val container: AppContainer) {
         notifier.cancelIncoming()
     }
 
-    private companion object { const val KEY_RELAY = "always_relay" }
+    private companion object { const val KEY_RELAY = "always_relay"; const val KEY_CALLS_SEEN = "calls_seen_at" }
 }

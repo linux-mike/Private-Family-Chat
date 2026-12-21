@@ -3,4 +3,6 @@
     <files-path name="received" path="media/in/" />
     <files-path name="sent" path="media/out/" />
     <cache-path name="capture" path="capture/" />
+    <!-- A newer version of the app, fetched from the server, for Android's installer. -->
+    <cache-path name="update" path="update/" />
 </paths>
