@@ -11,6 +11,8 @@ interface MessageStore {
     suspend fun insert(m: ChatMessage): Boolean
     suspend fun outgoing(id: String): ChatMessage?
     suspend fun message(peerUserId: String, outgoing: Boolean, id: String): ChatMessage?
+    /** Replaces the text of one message; false if there is no such message. */
+    suspend fun setBody(peerUserId: String, outgoing: Boolean, id: String, body: String): Boolean
     /** Replaces the attachment of one message with [change] of it; false if there is no such message or it has no attachment. */
     suspend fun updateAttachment(peerUserId: String, outgoing: Boolean, id: String, change: (MessageAttachment) -> MessageAttachment): Boolean
     /** Incoming messages whose file is not on this phone yet and has not finally failed, oldest first. */
@@ -55,6 +57,11 @@ class InMemoryMessageStore : MessageStore {
     override suspend fun insert(m: ChatMessage): Boolean = lock.withLock {
         if (messages.any { it.id == m.id && it.peerUserId == m.peerUserId && it.outgoing == m.outgoing }) false
         else { messages += m; true }
+    }
+
+    override suspend fun setBody(peerUserId: String, outgoing: Boolean, id: String, body: String): Boolean = lock.withLock {
+        val i = messages.indexOfFirst { it.id == id && it.peerUserId == peerUserId && it.outgoing == outgoing }
+        if (i < 0) false else { messages[i] = messages[i].copy(body = body); true }
     }
 
     override suspend fun outgoing(id: String): ChatMessage? = lock.withLock { messages.firstOrNull { it.outgoing && it.id == id } }

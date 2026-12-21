@@ -2,6 +2,10 @@
 
 package app.familychat.android.ui.chat
 
+import app.familychat.android.call.groupCallBar
+import app.familychat.android.call.StartGroupCallDialog
+import app.familychat.android.call.GroupCallBar
+import app.familychat.android.call.GroupCallBanner
 import app.familychat.android.ui.calls.CallLine
 import app.familychat.android.call.CallActivity
 import androidx.compose.material.icons.filled.Call
@@ -197,6 +201,23 @@ fun ChatScreen(peerUserId: String, onBack: () -> Unit, onContact: () -> Unit, on
         }
     }
 
+    // The call that is running in this group, if any: it can be joined, and one's own leads back to the call screen.
+    val ongoingCalls by c.calls.ongoing.collectAsStateWithLifecycle()
+    val currentCall by c.calls.state.collectAsStateWithLifecycle()
+    val running = groupId?.let { ongoingCalls[it] }
+    val callBar = groupCallBar(running, selfId, currentCall)
+    var askGroupCall by remember { mutableStateOf<Boolean?>(null) }   // the video flag of the call asked about
+    val groupCall: (Boolean) -> Unit = { video ->
+        when (callBar) {
+            GroupCallBar.RETURN -> CallActivity.show(context)
+            GroupCallBar.JOIN -> groupId?.let { CallActivity.joinGroup(context, it, video) }
+            GroupCallBar.NONE -> askGroupCall = video
+        }
+    }
+    askGroupCall?.let { video ->
+        StartGroupCallDialog(name, video, onDismiss = { askGroupCall = null }) { askGroupCall = null; groupId?.let { CallActivity.callGroup(context, it, video) } }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -217,6 +238,11 @@ fun ChatScreen(peerUserId: String, onBack: () -> Unit, onContact: () -> Unit, on
                         IconButton(onClick = { CallActivity.call(context, peerUserId, video = true) }) { Icon(Icons.Filled.Videocam, stringResource(R.string.call_video)) }
                         IconButton(onClick = { CallActivity.call(context, peerUserId, video = false) }) { Icon(Icons.Filled.Call, stringResource(R.string.call_voice)) }
                     }
+                    // A group can be called while this phone is in it and it is not alone there.
+                    if (isGroup && inGroup && (group?.members?.size ?: 0) >= 2) {
+                        IconButton(onClick = { groupCall(true) }) { Icon(Icons.Filled.Videocam, stringResource(if (callBar == GroupCallBar.JOIN) R.string.call_group_join_video else R.string.call_group_video)) }
+                        IconButton(onClick = { groupCall(false) }) { Icon(Icons.Filled.Call, stringResource(if (callBar == GroupCallBar.JOIN) R.string.call_group_join_voice else R.string.call_group_voice)) }
+                    }
                     IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, stringResource(R.string.menu)) }
                     DropdownMenu(menu, { menu = false }) {
                         if (isGroup) {
@@ -236,6 +262,8 @@ fun ChatScreen(peerUserId: String, onBack: () -> Unit, onContact: () -> Unit, on
         },
     ) { pad ->
         Column(Modifier.fillMaxSize().padding(pad).imePadding()) {
+            if (isGroup && inGroup) GroupCallBanner(callBar, video = running?.video == true, people = ((running?.members ?: emptySet()) - selfId).size,
+                onJoin = { groupCall(running?.video == true) }, onOpen = { CallActivity.show(context) })
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState, reverseLayout = true,
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -257,7 +285,10 @@ fun ChatScreen(peerUserId: String, onBack: () -> Unit, onContact: () -> Unit, on
                                 onShare = { val m = item.message; val path = m.filePath(); if (path != null) shareFile(context, path, m.attachment!!.mime) })
                             MsgKind.UNDECRYPTABLE -> Notice(stringResource(R.string.notice_undecryptable))
                             MsgKind.UNSUPPORTED -> Notice(stringResource(R.string.notice_unsupported))
-                            MsgKind.CALL -> CallLine(item.message) { video -> if (!isGroup && !removed) CallActivity.call(context, peerUserId, video) }
+                            MsgKind.CALL -> CallLine(item.message) { video ->
+                                if (isGroup) { if (inGroup && (group?.members?.size ?: 0) >= 2) groupCall(video) }
+                                else if (!removed) CallActivity.call(context, peerUserId, video)
+                            }
                             MsgKind.SECURITY_CODE_CHANGED -> Notice(stringResource(R.string.notice_security_changed, name))
                         }
                     }

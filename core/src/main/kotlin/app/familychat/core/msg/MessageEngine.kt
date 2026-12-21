@@ -116,9 +116,22 @@ class MessageEngine(
         }
     }
 
+    /** News about a group's call, to one member of the group. */
+    suspend fun sendGroupCall(toUserId: String, signal: Content.GroupCall): Boolean = withContext(dispatcher) {
+        if (connection.state.value != ConnState.CONNECTED) return@withContext false
+        sendLock.withLock {
+            try { sendEncrypted(toUserId, signal, "c:${signal.id}") } catch (e: ApiCallException) { false } catch (e: IOException) { false }
+        }
+    }
+
     /** Keeps the line of a call (made, taken or missed) in its chat. */
     suspend fun recordCall(message: ChatMessage) = withContext(dispatcher) {
         if (store.insert(message)) _events.emit(EngineEvent.MessageReceived(message))
+    }
+
+    /** Keeps the line of a call, in place of the one already kept for it: missed at first, then joined after all. */
+    suspend fun replaceCall(message: ChatMessage) = withContext(dispatcher) {
+        if (!store.setBody(message.peerUserId, message.outgoing, message.id, message.body) && store.insert(message)) _events.emit(EngineEvent.MessageReceived(message))
     }
 
     /** Which connection the frames handled last came over, and whether what waited on the server is still arriving. */
@@ -689,6 +702,7 @@ class MessageEngine(
                     is Content.Resync -> onResync(peerId)
                     is Content.GroupUpdate -> onGroupUpdate(peerId, c, d.serverTimestamp)
                     is Content.Call -> calls?.onSignal(peerId, c, d.serverTimestamp, backlog)
+                    is Content.GroupCall -> calls?.onGroupSignal(peerId, c, d.serverTimestamp, backlog)
                 }
             }
             is Decrypted.Failed -> {

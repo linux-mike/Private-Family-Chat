@@ -76,6 +76,7 @@ class RecordingStore(private val inner: InMemoryMessageStore = InMemoryMessageSt
     private fun note() { threads += Thread.currentThread().name }
     suspend fun chat(peerUserId: String) = inner.chat(peerUserId)
     override suspend fun insert(m: app.familychat.core.msg.ChatMessage): Boolean { note(); return inner.insert(m) }
+    override suspend fun setBody(peerUserId: String, outgoing: Boolean, id: String, body: String): Boolean { note(); return inner.setBody(peerUserId, outgoing, id, body) }
     override suspend fun outgoing(id: String) = inner.outgoing(id).also { note() }
     override suspend fun setOutgoingStatus(id: String, status: app.familychat.core.msg.MsgStatus): Boolean { note(); return inner.setOutgoingStatus(id, status) }
     override suspend fun message(peerUserId: String, outgoing: Boolean, id: String) = inner.message(peerUserId, outgoing, id).also { note() }
@@ -127,7 +128,8 @@ class TestClient(
         uploadAttempts = uploadAttempts, uploadBackoffMs = uploadBackoffMs, groups = groups)
     val events = CopyOnWriteArrayList<EngineEvent>()
     val media = FakeCallMedia()
-    val calls = app.familychat.core.call.CallEngine(account.userId, engine::sendCallSignal, media, engine::recordCall, scope)
+    val calls = app.familychat.core.call.CallEngine(account.userId, engine::sendCallSignal, media, engine::recordCall, scope,
+        sendGroup = engine::sendGroupCall, groupMembers = { id -> groups.group(id)?.members?.map { it.userId } }, replace = engine::replaceCall)
     /** Every state the call logic went through, in order. */
     val callStates = CopyOnWriteArrayList<app.familychat.core.call.CallState>()
 
@@ -180,6 +182,13 @@ class FakeCallMedia : app.familychat.core.call.CallMedia {
     private val _events = kotlinx.coroutines.flow.MutableSharedFlow<app.familychat.core.call.MediaEvent>(extraBufferCapacity = 64)
     override val events: kotlinx.coroutines.flow.SharedFlow<app.familychat.core.call.MediaEvent> = _events
     val log = CopyOnWriteArrayList<String>()
+    /** Group calls: how often the microphone was opened, whom this phone offered a connection, whose offer it took, whom it dropped. */
+    val locals = CopyOnWriteArrayList<String>()
+    val offered = CopyOnWriteArrayList<String>()
+    val accepted = CopyOnWriteArrayList<String>()
+    val dropped = CopyOnWriteArrayList<String>()
+    override suspend fun startLocal(callId: String, video: Boolean) { locals += callId }
+    override fun closePeer(callId: String, peerUserId: String) { dropped += peerUserId }
     /** Whether a connection "comes up" by itself once both descriptions are exchanged. */
     @Volatile var connects = true
     /** How long opening the microphone and describing the call takes. */
@@ -187,12 +196,12 @@ class FakeCallMedia : app.familychat.core.call.CallMedia {
     private fun mine(who: String) = listOf(app.familychat.protocol.IceCandidateWire("0", 0, "candidate:$who"))
     override suspend fun createOffer(callId: String, peerUserId: String, video: Boolean): String {
         kotlinx.coroutines.delay(offerDelayMs)
-        log += "offer"
+        log += "offer"; offered += peerUserId
         _events.emit(app.familychat.core.call.MediaEvent.LocalCandidates(callId, peerUserId, mine("caller")))
         return "offer-sdp"
     }
     override suspend fun acceptOffer(callId: String, peerUserId: String, sdp: String, video: Boolean): String {
-        log += "accept:$sdp"
+        log += "accept:$sdp"; accepted += peerUserId
         _events.emit(app.familychat.core.call.MediaEvent.LocalCandidates(callId, peerUserId, mine("callee")))
         if (connects) _events.emit(app.familychat.core.call.MediaEvent.Connected(callId, peerUserId))
         return "answer-sdp"

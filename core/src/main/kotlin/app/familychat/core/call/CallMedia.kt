@@ -16,6 +16,13 @@ interface CallMedia {
     /** Ways to reach the other phone, as it reported them. */
     fun addCandidates(callId: String, peerUserId: String, candidates: List<IceCandidateWire>)
     fun setCamera(callId: String, on: Boolean)
+    /**
+     * Opens microphone (and camera) for a call before there is anyone to connect to: a group call starts that way.
+     * The connections follow with [createOffer] / [acceptOffer], one per person.
+     */
+    suspend fun startLocal(callId: String, video: Boolean) {}
+    /** Ends the connection to one person of a group call; the call itself goes on. */
+    fun closePeer(callId: String, peerUserId: String) {}
     /** Ends everything of that call on this phone: connections, microphone, camera. Safe to call twice. */
     fun close(callId: String)
     val events: SharedFlow<MediaEvent>
@@ -36,9 +43,17 @@ enum class CallPhase { CALLING, RINGING_THERE, RINGING_HERE, CONNECTING, ACTIVE,
 /** Why a call is over, as this phone saw it. */
 enum class CallEnd { HUNG_UP, DECLINED, BUSY, NO_ANSWER, MISSED, FAILED }
 
+/** One of the other people in a group call: [connected] once this phone hears them, [camera] while theirs is on. */
+data class CallMember(val userId: String, val connected: Boolean = false, val camera: Boolean = false)
+
+/** A call that is running in a group, as far as this phone has heard: [members] are in it right now. */
+data class GroupCallInfo(val callId: String, val groupId: String, val video: Boolean, val startedBy: String, val members: Set<String>, val at: Long)
+
 /**
  * The call this phone is in, or the last one until the next begins. [video]: started as a video call.
  * [camera] / [peerCamera]: whose camera is on right now. [connectedAt]: when both could hear each other.
+ * A call of a group has [groupId]; [peerUserId] is then who rang (this phone's own id if it started the call) and
+ * [members] are the others in it.
  */
 data class CallState(
     val callId: String,
@@ -51,6 +66,8 @@ data class CallState(
     val startedAt: Long,
     val connectedAt: Long? = null,
     val end: CallEnd? = null,
+    val groupId: String? = null,
+    val members: List<CallMember> = emptyList(),
 ) {
     val over get() = phase == CallPhase.ENDED
 }
@@ -75,6 +92,8 @@ data class CallRecord(val video: Boolean, val outcome: CallOutcome, val seconds:
 interface CallSignals {
     /** [backlog]: it had been waiting on the server — the phone was away when it was sent. */
     suspend fun onSignal(fromUserId: String, signal: app.familychat.protocol.Content.Call, serverTimestamp: Long, backlog: Boolean)
+    /** News about a group's call: it rings, someone is in, someone left. */
+    suspend fun onGroupSignal(fromUserId: String, signal: app.familychat.protocol.Content.GroupCall, serverTimestamp: Long, backlog: Boolean) {}
     /** Everything that had been waiting on the server has arrived. */
     suspend fun onBacklogDone()
 }

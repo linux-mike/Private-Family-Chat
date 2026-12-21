@@ -172,7 +172,8 @@ class AppContainer(private val app: Application) {
                 }
             },
         )
-        val callEngine = CallEngine(account.userId, engine::sendCallSignal, calls.media, engine::recordCall, scope)
+        val callEngine = CallEngine(account.userId, engine::sendCallSignal, calls.media, engine::recordCall, scope,
+            sendGroup = engine::sendGroupCall, groupMembers = { id -> groups.group(id)?.members?.map { it.userId } }, replace = engine::replaceCall)
         engine.calls = callEngine
         calls.attach(callEngine)
         runtime = Runtime(engine, connection, crypto, signal, jobs)

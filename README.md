@@ -8,9 +8,10 @@ A private messenger for family and friends: an Android app plus a small server t
 - **No Google services, no analytics, no advertising, no AI.**
 - Everything runs on your own machine, in three Docker containers.
 
-What works today (version 0.4.0): one-to-one chats and groups, delivered/read ticks, typing indicator, photos,
-videos, documents, voice messages, voice and video calls between two people, notifications with reply, security
-codes, invites by link or QR code, member administration. What is planned next is listed in
+What works today (version 0.6.0): one-to-one chats and groups, delivered/read ticks, typing indicator, photos,
+videos, documents, voice messages, voice and video calls between two people and in groups (up to 8 people, phone
+to phone, joinable while they run), a Calls tab, notifications with reply, security codes, invites by link or QR
+code with the app download, updates from your own server, member administration. What is planned next is listed in
 [docs/whatsapp-parity.md](docs/whatsapp-parity.md).
 
 > Nothing in this repository is a secret, and nothing secret belongs in it. Passwords, the database name and user,

@@ -73,9 +73,9 @@ import org.webrtc.RendererCommon
 import org.webrtc.SurfaceViewRenderer
 import org.webrtc.VideoTrack
 
-private val CallBackground = Color(0xFF0E1E4D)
-private val Accept = Color(0xFF1E8E3E)
-private val Decline = Color(0xFFD93025)
+internal val CallBackground = Color(0xFF0E1E4D)
+internal val Accept = Color(0xFF1E8E3E)
+internal val Decline = Color(0xFFD93025)
 
 /** "2:31", "1:02:03". */
 fun callDuration(seconds: Int): String {
@@ -92,6 +92,15 @@ fun CallScreen(state: CallState?, calls: Calls, starting: Boolean, onAccept: () 
     LaunchedEffect(state == null, starting) { if (state == null && !starting) { delay(1200); onGone() } }
     val s = state ?: run { Box(Modifier.fillMaxSize().background(CallBackground)); return }
 
+    if (s.groupId != null) GroupCallScreen(s, calls, onAccept, onCamera, onReply) else PersonCall(s, calls, onAccept, onCamera, onReply)
+
+    // After a call ended the screen stays for a moment, saying why, and then closes.
+    LaunchedEffect(s.callId, s.over) { if (s.over) { delay(if (s.end == CallEnd.BUSY) 3200 else 1700); calls.dismiss(); onGone() } }
+}
+
+/** A call with one person. */
+@Composable
+private fun PersonCall(s: CallState, calls: Calls, onAccept: () -> Unit, onCamera: (Boolean) -> Unit, onReply: (String?) -> Unit) {
     var replying by remember(s.callId) { mutableStateOf(false) }
     val c = container()
     val contact by c.contacts.flow(s.peerUserId).collectAsStateWithLifecycle(initialValue = null)
@@ -154,14 +163,7 @@ fun CallScreen(state: CallState?, calls: Calls, starting: Boolean, onAccept: () 
             when {
                 s.over -> Spacer(Modifier.height(72.dp))
                 s.phase == CallPhase.RINGING_HERE -> Ringing(s.video, onDecline = { calls.decline() }, onAccept = onAccept, onMessage = { replying = true })
-                else -> Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(Color.Black.copy(alpha = 0.35f)).padding(vertical = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                    Toggle(Icons.AutoMirrored.Filled.VolumeUp, stringResource(if (speaker) R.string.call_speaker_off else R.string.call_speaker_on), on = speaker) { calls.audio.setSpeaker(!speaker) }
-                    Toggle(if (s.camera) Icons.Filled.Videocam else Icons.Filled.VideocamOff, stringResource(if (s.camera) R.string.call_camera_off else R.string.call_camera_on), on = s.camera) { onCamera(!s.camera) }
-                    if (s.camera) Toggle(Icons.Filled.Cameraswitch, stringResource(R.string.call_switch_camera), on = false) { calls.media.switchCamera() }
-                    Toggle(if (muted) Icons.Filled.MicOff else Icons.Filled.Mic, stringResource(if (muted) R.string.call_unmute else R.string.call_mute), on = muted) { calls.media.setMuted(!muted) }
-                    Round(Icons.Filled.CallEnd, stringResource(R.string.call_hang_up), Decline, Color.White) { calls.hangUp() }
-                }
+                else -> CallControls(s, calls, speaker, muted, onCamera)
             }
         }
 
@@ -173,9 +175,19 @@ fun CallScreen(state: CallState?, calls: Calls, starting: Boolean, onAccept: () 
     }
 
     if (replying && s.phase == CallPhase.RINGING_HERE) QuickReplies(onDismiss = { replying = false }) { text -> replying = false; onReply(text) }
+}
 
-    // After a call ended the screen stays for a moment, saying why, and then closes.
-    LaunchedEffect(s.callId, s.over) { if (s.over) { delay(if (s.end == CallEnd.BUSY) 3200 else 1700); calls.dismiss(); onGone() } }
+/** The buttons of a call that is under way: loudspeaker, camera, microphone, hang up. */
+@Composable
+internal fun CallControls(s: CallState, calls: Calls, speaker: Boolean, muted: Boolean, onCamera: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(Color.Black.copy(alpha = 0.35f)).padding(vertical = 12.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+        Toggle(Icons.AutoMirrored.Filled.VolumeUp, stringResource(if (speaker) R.string.call_speaker_off else R.string.call_speaker_on), on = speaker) { calls.audio.setSpeaker(!speaker) }
+        Toggle(if (s.camera) Icons.Filled.Videocam else Icons.Filled.VideocamOff, stringResource(if (s.camera) R.string.call_camera_off else R.string.call_camera_on), on = s.camera) { onCamera(!s.camera) }
+        if (s.camera) Toggle(Icons.Filled.Cameraswitch, stringResource(R.string.call_switch_camera), on = false) { calls.media.switchCamera() }
+        Toggle(if (muted) Icons.Filled.MicOff else Icons.Filled.Mic, stringResource(if (muted) R.string.call_unmute else R.string.call_mute), on = muted) { calls.media.setMuted(!muted) }
+        Round(Icons.Filled.CallEnd, stringResource(R.string.call_hang_up), Decline, Color.White) { calls.hangUp() }
+    }
 }
 
 /**
@@ -183,7 +195,7 @@ fun CallScreen(state: CallState?, calls: Calls, starting: Boolean, onAccept: () 
  * pulling it out of a pocket answers nothing.
  */
 @Composable
-private fun Ringing(video: Boolean, onDecline: () -> Unit, onAccept: () -> Unit, onMessage: () -> Unit) {
+internal fun Ringing(video: Boolean, onDecline: () -> Unit, onAccept: () -> Unit, onMessage: () -> Unit) {
     var nudge by remember { mutableIntStateOf(0) }
     val hint = stringResource(R.string.call_swipe_hint)
     Column(Modifier.fillMaxWidth().padding(bottom = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -209,7 +221,7 @@ private fun Ringing(video: Boolean, onDecline: () -> Unit, onAccept: () -> Unit,
 
 /** Declining with a word: a few ready messages, or the chat to write one. */
 @Composable
-private fun QuickReplies(onDismiss: () -> Unit, onPick: (String?) -> Unit) {
+internal fun QuickReplies(onDismiss: () -> Unit, onPick: (String?) -> Unit) {
     val ready = listOf(R.string.call_reply_1, R.string.call_reply_2, R.string.call_reply_3, R.string.call_reply_4).map { stringResource(it) }
     Dialog(onDismissRequest = onDismiss) {
         Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface) {
@@ -234,7 +246,7 @@ private fun Labelled(label: String, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun Round(icon: ImageVector, description: String, fill: Color, tint: Color, big: Boolean = false, onClick: () -> Unit) {
+internal fun Round(icon: ImageVector, description: String, fill: Color, tint: Color, big: Boolean = false, onClick: () -> Unit) {
     FilledIconButton(onClick, Modifier.size(if (big) 72.dp else 56.dp), shape = CircleShape,
         colors = IconButtonDefaults.filledIconButtonColors(containerColor = fill, contentColor = tint)) {
         Icon(icon, description, Modifier.size(if (big) 34.dp else 28.dp))
@@ -243,12 +255,12 @@ private fun Round(icon: ImageVector, description: String, fill: Color, tint: Col
 
 /** A control that is either on (light, filled) or off. */
 @Composable
-private fun Toggle(icon: ImageVector, description: String, on: Boolean, onClick: () -> Unit) =
+internal fun Toggle(icon: ImageVector, description: String, on: Boolean, onClick: () -> Unit) =
     Round(icon, description, if (on) Color.White else Color.White.copy(alpha = 0.16f), if (on) CallBackground else Color.White, onClick = onClick)
 
 /** A moving picture from the camera or from the other phone. */
 @Composable
-private fun VideoView(track: VideoTrack, egl: EglBase, mirror: Boolean, overlay: Boolean, modifier: Modifier) {
+internal fun VideoView(track: VideoTrack, egl: EglBase, mirror: Boolean, overlay: Boolean, modifier: Modifier) {
     AndroidView(
         factory = { context ->
             SurfaceViewRenderer(context).apply {

@@ -297,4 +297,25 @@
     <string name="call_reply_3">I\'ll call you later.</string>
     <string name="call_reply_4">Can\'t talk now. Call me later?</string>
     <string name="call_reply_custom">Write a message…</string>
+    <string name="call_group_incoming_voice">%1$s · Group voice call</string>
+    <string name="call_group_incoming_video">%1$s · Group video call</string>
+    <string name="call_group_missed_voice">Missed group voice call</string>
+    <string name="call_group_missed_video">Missed group video call</string>
+    <string name="call_end_full">This call is full</string>
+    <string name="call_group_over">That call has ended.</string>
+    <string name="call_group_ask_voice">Start a voice call with “%1$s”? Everyone in the group will ring.</string>
+    <string name="call_group_ask_video">Start a video call with “%1$s”? Everyone in the group will ring.</string>
+    <string name="call_group_start">Call</string>
+    <string name="call_group_join">Join</string>
+    <string name="call_group_open">Open</string>
+    <string name="call_group_in_it">You\'re in this call</string>
+    <string name="call_group_running">%1$s · %2$s</string>
+    <plurals name="call_group_people">
+        <item quantity="one">%d person</item>
+        <item quantity="other">%d people</item>
+    </plurals>
+    <string name="call_group_voice">Group voice call</string>
+    <string name="call_group_video">Group video call</string>
+    <string name="call_group_join_voice">Join the voice call</string>
+    <string name="call_group_join_video">Join the video call</string>
 </resources>

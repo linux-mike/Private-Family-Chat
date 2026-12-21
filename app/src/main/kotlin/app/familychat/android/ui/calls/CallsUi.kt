@@ -1,5 +1,13 @@
 package app.familychat.android.ui.calls
 
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.material3.Button
+import app.familychat.protocol.groupIdOf
+import app.familychat.android.ui.groups.GroupAvatar
+import app.familychat.android.call.groupCallBar
+import app.familychat.android.call.StartGroupCallDialog
+import app.familychat.android.call.GroupCallBar
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -126,6 +134,14 @@ fun CallsList(modifier: Modifier = Modifier, onOpenChat: (String) -> Unit) {
     val context = LocalContext.current
     val calls by c.messages.calls().collectAsStateWithLifecycle(initialValue = null)
     val people by c.contacts.byId().collectAsStateWithLifecycle(initialValue = emptyMap())
+    val groups by remember { c.groups.groupsFlow() }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val ongoing by c.calls.ongoing.collectAsStateWithLifecycle()
+    val current by c.calls.state.collectAsStateWithLifecycle()
+    val selfId = c.selfId.orEmpty()
+    var askGroup by remember { mutableStateOf<Triple<String, String, Boolean>?>(null) }   // group, its name, with video
+    askGroup?.let { (groupId, groupName, video) ->
+        StartGroupCallDialog(groupName, video, onDismiss = { askGroup = null }) { askGroup = null; CallActivity.callGroup(context, groupId, video) }
+    }
     val list = calls
     if (list != null && list.isEmpty()) {
         Box(modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
@@ -137,7 +153,9 @@ fun CallsList(modifier: Modifier = Modifier, onOpenChat: (String) -> Unit) {
         items(list.orEmpty(), key = { "${it.peerUserId}/${it.outgoing}/${it.id}" }) { m ->
             val r = CallRecord.parse(m.body) ?: return@items
             val person = people[m.peerUserId]
-            val name = person?.displayName ?: stringResource(R.string.unknown_name)
+            val groupId = groupIdOf(m.peerUserId)
+            val group = groupId?.let { id -> groups.firstOrNull { it.id == id } }
+            val name = (if (groupId != null) group?.name?.takeIf { it.isNotBlank() } else person?.displayName) ?: stringResource(R.string.unknown_name)
             val wasMissed = missed(r, m.outgoing)
             val day = Instant.ofEpochMilli(m.sentAt).atZone(ZoneId.systemDefault()).toLocalDate()
             val whenText = when (day) {
@@ -148,7 +166,7 @@ fun CallsList(modifier: Modifier = Modifier, onOpenChat: (String) -> Unit) {
             val direction = stringResource(if (wasMissed) R.string.calls_missed else if (m.outgoing) R.string.calls_outgoing else R.string.calls_incoming)
             Row(Modifier.fillMaxWidth().clickable { onOpenChat(m.peerUserId) }.padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                Avatar(m.peerUserId, name, person?.avatarVersion ?: 0)
+                if (groupId != null) GroupAvatar(groupId, group?.photo) else Avatar(m.peerUserId, name, person?.avatarVersion ?: 0)
                 Column(Modifier.weight(1f)) {
                     Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium,
                         color = if (wasMissed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
@@ -160,7 +178,23 @@ fun CallsList(modifier: Modifier = Modifier, onOpenChat: (String) -> Unit) {
                             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                if (person != null && !person.removed) IconButton(onClick = { CallActivity.call(context, m.peerUserId, r.video) }) {
+                if (groupId != null) {
+                    // A group's call: the one that is still running can be joined from its own line.
+                    if (group != null && group.has(selfId) && group.members.size >= 2) {
+                        val running = ongoing[groupId]
+                        val bar = groupCallBar(running, selfId, current)
+                        if (bar == GroupCallBar.JOIN && running?.callId == m.id) Button(onClick = { CallActivity.joinGroup(context, groupId, running.video) }) { Text(stringResource(R.string.call_group_join)) }
+                        else IconButton(onClick = {
+                            when (bar) {
+                                GroupCallBar.RETURN -> CallActivity.show(context)
+                                GroupCallBar.JOIN -> CallActivity.joinGroup(context, groupId, r.video)
+                                GroupCallBar.NONE -> askGroup = Triple(groupId, name, r.video)
+                            }
+                        }) {
+                            Icon(if (r.video) Icons.Filled.Videocam else Icons.Filled.Call, stringResource(if (r.video) R.string.call_group_video else R.string.call_group_voice), tint = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                } else if (person != null && !person.removed) IconButton(onClick = { CallActivity.call(context, m.peerUserId, r.video) }) {
                     Icon(if (r.video) Icons.Filled.Videocam else Icons.Filled.Call, stringResource(if (r.video) R.string.call_video else R.string.call_voice), tint = MaterialTheme.colorScheme.primary)
                 }
             }

@@ -168,6 +168,41 @@ sealed interface Content {
         private companion object { val ID = Regex("[0-9a-fA-F-]{36}") }
     }
 
+    /**
+     * Who is in a group's call, told to every member of the group: [kind] is "ring" (a call has begun — ring),
+     * "join" (the sender is in it) or "leave" (the sender has left it). [members]: who is in the call as far as the
+     * sender knows, the sender included while it is in; with "leave", an empty list means the call is over.
+     * The connections themselves are arranged with [Call] signals that carry the group's id, between two phones that
+     * are both in the call.
+     *
+     * A type of its own, and [kind] a word rather than a fixed list: a phone that does not know group calls yet says
+     * "update the app" once, where a [Call] signal of an unknown kind would look like a message it could not read.
+     */
+    @Serializable @SerialName("gcall")
+    data class GroupCall(
+        val id: String,
+        val callId: String,
+        val groupId: String,
+        val kind: String,
+        val video: Boolean = false,
+        val members: List<String> = emptyList(),
+        val sentAt: Long,
+    ) : Content {
+        /** This news as far as it can be trusted, or null if it says nothing this version understands. */
+        fun sanitized(): GroupCall? {
+            if (id.isEmpty() || id.length > 64 || !ID.matches(callId) || !ID.matches(groupId)) return null
+            if (kind != RING && kind != JOIN && kind != LEAVE) return null
+            return copy(members = members.asSequence().filter { ID.matches(it) }.distinct().take(MAX_CALL_PEOPLE).toList())
+        }
+
+        companion object {
+            const val RING = "ring"
+            const val JOIN = "join"
+            const val LEAVE = "leave"
+            private val ID = Regex("[0-9a-fA-F-]{36}")
+        }
+    }
+
     /** "I could not decrypt something you sent; I have started a fresh session — please send again." */
     @Serializable @SerialName("resync")
     data class Resync(val at: Long) : Content

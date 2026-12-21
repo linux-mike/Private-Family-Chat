@@ -115,6 +115,9 @@ abstract class MessageDao {
     @Query("SELECT EXISTS(SELECT 1 FROM messages WHERE peerUserId = :peerUserId AND outgoing = :outgoing AND id = :id)")
     protected abstract suspend fun exists(peerUserId: String, outgoing: Boolean, id: String): Boolean
 
+    @Query("UPDATE messages SET body = :body WHERE peerUserId = :peerUserId AND outgoing = :outgoing AND id = :id")
+    abstract suspend fun setBody(peerUserId: String, outgoing: Boolean, id: String, body: String): Int
+
     @Query("SELECT COALESCE(MAX(localOrder), 0) + 1 FROM messages")
     protected abstract suspend fun nextLocalOrder(): Long
 

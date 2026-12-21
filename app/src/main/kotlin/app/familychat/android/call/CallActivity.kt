@@ -68,15 +68,28 @@ class CallActivity : ComponentActivity() {
         when (intent?.action) {
             ACTION_ACCEPT -> accept()
             ACTION_CALL -> {
-                val peer = intent.getStringExtra(EXTRA_PEER) ?: return
+                val peer = intent.getStringExtra(EXTRA_PEER)
+                val group = intent.getStringExtra(EXTRA_GROUP)
+                if (peer == null && group == null) return
                 val video = intent.getBooleanExtra(EXTRA_VIDEO, false)
+                val join = intent.getBooleanExtra(EXTRA_JOIN, false)
                 intent.action = null   // not again when the screen is rebuilt
                 starting.value = true
                 withPermissions(video) { mic, camera ->
                     if (!mic) { starting.value = false; Toast.makeText(this, R.string.call_needs_microphone, Toast.LENGTH_LONG).show(); finishIfIdle(); return@withPermissions }
                     lifecycleScope.launch {
-                        val started = try { calls.call(peer, video && camera) } finally { starting.value = false }
-                        if (!started) { Toast.makeText(this@CallActivity, R.string.call_not_possible, Toast.LENGTH_LONG).show(); finishIfIdle() }
+                        val started = try {
+                            when {
+                                group == null -> calls.call(peer!!, video && camera)
+                                // Joining never turns into a new call: the one to join may have ended while Android asked.
+                                join -> calls.joinGroup(group, video && camera)
+                                else -> calls.callGroup(group, video && camera)
+                            }
+                        } finally { starting.value = false }
+                        if (!started) {
+                            val why = if (join && calls.state.value == null) R.string.call_group_over else R.string.call_not_possible
+                            Toast.makeText(this@CallActivity, why, Toast.LENGTH_LONG).show(); finishIfIdle()
+                        }
                     }
                 }
             }
@@ -144,6 +157,8 @@ class CallActivity : ComponentActivity() {
         const val ACTION_CALL = "app.familychat.android.CALL_START"
         const val EXTRA_PEER = "peer"
         const val EXTRA_VIDEO = "video"
+        const val EXTRA_GROUP = "group"
+        const val EXTRA_JOIN = "join"
 
         /** Whether opening the screen with [intent] is a request to call someone now. */
         internal fun startsCall(intent: Intent?, restored: Boolean): Boolean =
@@ -158,6 +173,16 @@ class CallActivity : ComponentActivity() {
         /** Calls someone: the screen asks for the microphone (and camera) if need be, then starts the call. */
         fun call(context: Context, peerUserId: String, video: Boolean) {
             context.startActivity(intent(context).setAction(ACTION_CALL).putExtra(EXTRA_PEER, peerUserId).putExtra(EXTRA_VIDEO, video))
+        }
+
+        /** Calls a group: everyone in it rings. (If a call is running in it, that one is joined.) */
+        fun callGroup(context: Context, groupId: String, video: Boolean) {
+            context.startActivity(intent(context).setAction(ACTION_CALL).putExtra(EXTRA_GROUP, groupId).putExtra(EXTRA_VIDEO, video).putExtra(EXTRA_JOIN, false))
+        }
+
+        /** Joins the call that is running in a group; if it has ended, says so and rings nobody. */
+        fun joinGroup(context: Context, groupId: String, video: Boolean) {
+            context.startActivity(intent(context).setAction(ACTION_CALL).putExtra(EXTRA_GROUP, groupId).putExtra(EXTRA_VIDEO, video).putExtra(EXTRA_JOIN, true))
         }
     }
 }

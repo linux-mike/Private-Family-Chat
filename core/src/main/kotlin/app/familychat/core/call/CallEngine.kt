@@ -24,6 +24,8 @@ import java.util.UUID
 private const val WAITING_OFFER_MAX_AGE_MS = 60_000L
 private const val MAX_EARLY_CANDIDATES = 200
 private const val MAX_WAITING_OFFERS = 20
+/** How many people can be in a group call: every two of them have a connection of their own. */
+const val MAX_GROUP_CALL = 8
 
 /**
  * Who calls whom: rings, answers, declines, gives up, and keeps a line of every call for the chat. One call at a time.
@@ -32,32 +34,48 @@ private const val MAX_WAITING_OFFERS = 20
  * this phone is in.
  */
 class CallEngine(
-    private val selfUserId: String,
+    internal val selfUserId: String,
     /** Sends one signal now; false if it could not be sent (no connection). */
     private val send: suspend (toUserId: String, signal: Content.Call) -> Boolean,
-    private val media: CallMedia,
+    internal val media: CallMedia,
     /** Keeps the line for the chat. */
-    private val record: suspend (ChatMessage) -> Unit,
+    internal val record: suspend (ChatMessage) -> Unit,
     private val scope: CoroutineScope,
-    private val clock: () -> Long = System::currentTimeMillis,
+    internal val clock: () -> Long = System::currentTimeMillis,
+    /** Sends news about a group's call to one member of the group. */
+    internal val sendGroup: suspend (toUserId: String, signal: Content.GroupCall) -> Boolean = { _, _ -> false },
+    /** The members of a group as this phone knows it (itself included), or null if it does not know the group. */
+    internal val groupMembers: suspend (groupId: String) -> List<String>? = { null },
+    /** Keeps the line for the chat in place of the one already kept for that call. */
+    internal val replace: suspend (ChatMessage) -> Unit = record,
 ) : CallSignals {
     /** How long a call rings before the caller's phone gives up. */
     @Volatile var ringMs: Long = 45_000
     /** How long the phones may take to reach each other once the call is answered. */
     @Volatile var connectMs: Long = 30_000
+    /** A phone still in a group's call that hears "the call is over" says after this long that it is not. */
+    @Volatile var stillOnMs: Long = 1_500
+    /** A ring found waiting on the server only rings if it is at most this old. */
+    @Volatile var freshRingMs: Long = WAITING_OFFER_MAX_AGE_MS
+    /** How many people can be in a group call. */
+    @Volatile var groupCallMax: Int = MAX_GROUP_CALL
 
-    private val _state = MutableStateFlow<CallState?>(null)
+    internal val _state = MutableStateFlow<CallState?>(null)
     /** The call this phone is in; after it ends, the ended call until the next one begins or [clear]. */
     val state: StateFlow<CallState?> = _state
 
     private val lock = Mutex()
-    private val current get() = _state.value?.takeUnless { it.over }
-    private var ringJob: Job? = null
+    internal val current get() = _state.value?.takeUnless { it.over }
+    internal var ringJob: Job? = null
+    /** The calls of groups: who is in them, and this phone's part in one. */
+    private val group = GroupCalls(this)
+    /** The calls running in this phone's groups, by group id — to show "Join". */
+    val ongoing: StateFlow<Map<String, GroupCallInfo>> get() = group.ongoing
     private var connectJob: Job? = null
     /** The caller's description of an incoming call, until it is answered. */
     private var remoteOffer: String? = null
     /** Whether this phone's side of the call is open in [media]. */
-    private var mediaOpen = false
+    internal var mediaOpen = false
     /** Ways to reach the caller that came before the call was answered. */
     private val earlyCandidates = ArrayList<IceCandidateWire>()
     private class Waiting(val fromUserId: String, val offer: Content.Call, val serverTimestamp: Long) {
@@ -103,8 +121,17 @@ class CallEngine(
         return true
     }
 
+    /**
+     * Calls a whole group — or, if a call is running in that group, joins it. False if this phone is in a call
+     * already, or is not in that group.
+     */
+    suspend fun callGroup(groupId: String, video: Boolean): Boolean = whole { group.start(groupId, video) }
+
+    /** Joins the call that is running in a group. False if there is none (any more), or this phone is in a call. */
+    suspend fun joinGroup(groupId: String, video: Boolean? = null): Boolean = whole { group.joinRunning(groupId, video) }
+
     /** Answers the call that is ringing here. */
-    suspend fun accept(): Unit = whole { answer() }
+    suspend fun accept(): Unit = whole { if (current?.groupId != null) group.accept() else answer() }
 
     private suspend fun answer() {
         val c = current ?: return
@@ -124,7 +151,8 @@ class CallEngine(
     /** Turns down the call that is ringing here. */
     suspend fun decline(): Unit = whole {
         val c = current
-        if (c != null && c.phase == CallPhase.RINGING_HERE) {
+        if (c?.groupId != null) group.decline()
+        else if (c != null && c.phase == CallPhase.RINGING_HERE) {
             signal(c.peerUserId, CallSignal.HANGUP, c.callId, reason = HangupReason.DECLINED)
             finish(CallEnd.DECLINED)
         }
@@ -134,6 +162,7 @@ class CallEngine(
     suspend fun hangUp(): Unit = whole {
         val c = current
         if (c == null) Unit
+        else if (c.groupId != null) group.leave()
         else if (c.phase == CallPhase.RINGING_HERE) {
             signal(c.peerUserId, CallSignal.HANGUP, c.callId, reason = HangupReason.DECLINED); finish(CallEnd.DECLINED)
         } else {
@@ -144,7 +173,8 @@ class CallEngine(
     /** Turns this phone's camera on or off for the call, and tells the other phone. */
     suspend fun setCamera(on: Boolean): Unit = whole {
         val c = current
-        if (c != null && c.camera != on) {
+        if (c?.groupId != null) group.setCamera(on)
+        else if (c != null && c.camera != on) {
             _state.value = c.copy(camera = on)
             if (mediaOpen) media.setCamera(c.callId, on)
             if (c.phase != CallPhase.RINGING_HERE) signal(c.peerUserId, CallSignal.MEDIA, c.callId, video = on)
@@ -153,7 +183,8 @@ class CallEngine(
 
     override suspend fun onSignal(fromUserId: String, signal: Content.Call, serverTimestamp: Long, backlog: Boolean) {
         val s = signal.sanitized() ?: return
-        if (s.groupId != null || fromUserId == selfUserId) return
+        if (fromUserId == selfUserId) return
+        if (s.groupId != null) { lock.withLock { group.onCall(fromUserId, s) }; return }
         lock.withLock {
             if (s.signal == CallSignal.OFFER) {
                 // What waited on the server may be over long ago; the hang-up, if there is one, comes right behind it.
@@ -162,7 +193,7 @@ class CallEngine(
                 return
             }
             val c = current
-            if (c == null || c.callId != s.callId || c.peerUserId != fromUserId) {
+            if (c == null || c.groupId != null || c.callId != s.callId || c.peerUserId != fromUserId) {
                 // Not about the call this phone is in. The only thing it can still mean: a call that waited on the
                 // server was given up by the one who made it.
                 val w = waiting[s.callId]
@@ -200,20 +231,27 @@ class CallEngine(
         }
     }
 
+    override suspend fun onGroupSignal(fromUserId: String, signal: Content.GroupCall, serverTimestamp: Long, backlog: Boolean) {
+        val s = signal.sanitized() ?: return
+        if (fromUserId == selfUserId) return
+        lock.withLock { group.onNews(fromUserId, s, serverTimestamp, backlog) }
+    }
+
     override suspend fun onBacklogDone(): Unit = lock.withLock {
         val open = waiting.values.toList()
         waiting.clear()
         for (w in open) {
-            if (clock() - w.serverTimestamp > WAITING_OFFER_MAX_AGE_MS) missed(w.fromUserId, w.offer, w.serverTimestamp)
+            if (clock() - w.serverTimestamp > freshRingMs) missed(w.fromUserId, w.offer, w.serverTimestamp)
             else offered(w.fromUserId, w.offer, w.candidates, w.serverTimestamp)
         }
+        group.backlogDone()
     }
 
     /** Someone calls this phone, now. */
     private suspend fun offered(fromUserId: String, s: Content.Call, early: List<IceCandidateWire>, at: Long) {
         val c = current
         if (c != null) {
-            val mineUnanswered = c.outgoing && c.peerUserId == fromUserId && (c.phase == CallPhase.CALLING || c.phase == CallPhase.RINGING_THERE)
+            val mineUnanswered = c.groupId == null && c.outgoing && c.peerUserId == fromUserId && (c.phase == CallPhase.CALLING || c.phase == CallPhase.RINGING_THERE)
             if (!mineUnanswered) {
                 signal(fromUserId, CallSignal.HANGUP, s.callId, reason = HangupReason.BUSY)
                 missed(fromUserId, s, at)
@@ -255,6 +293,7 @@ class CallEngine(
 
     private suspend fun onMedia(e: MediaEvent) {
         val c = current ?: return
+        if (c.groupId != null) { group.onMedia(e); return }
         if (c.callId != e.callId || c.peerUserId != e.peerUserId) return
         when (e) {
             is MediaEvent.LocalCandidates -> if (e.candidates.isNotEmpty()) signal(c.peerUserId, CallSignal.ICE, c.callId, candidates = e.candidates)
@@ -270,13 +309,14 @@ class CallEngine(
     }
 
     /** The call is over on this phone: everything is closed and a line is kept for the chat. */
-    private suspend fun finish(end: CallEnd) {
+    internal suspend fun finish(end: CallEnd) {
         val c = current ?: return
         ringJob?.cancel(); ringJob = null
         connectJob?.cancel(); connectJob = null
         if (mediaOpen) media.close(c.callId)
         mediaOpen = false; remoteOffer = null; earlyCandidates.clear()
         _state.value = c.copy(phase = CallPhase.ENDED, end = end)
+        if (c.groupId != null) { group.finished(c, end); return }
         val outcome = when {
             c.connectedAt != null -> CallOutcome.ANSWERED
             c.outgoing -> when (end) {
@@ -306,18 +346,18 @@ class CallEngine(
         } catch (e: CancellationException) { throw e } catch (e: Exception) { }
     }
 
-    private suspend fun signal(
+    internal suspend fun signal(
         toUserId: String, kind: CallSignal, callId: String, video: Boolean = false, sdp: String? = null,
-        candidates: List<IceCandidateWire> = emptyList(), reason: HangupReason? = null,
+        candidates: List<IceCandidateWire> = emptyList(), reason: HangupReason? = null, groupId: String? = null,
     ): Boolean = try {
-        send(toUserId, Content.Call(UUID.randomUUID().toString(), callId, kind, video, sdp, candidates, reason, clock()))
+        send(toUserId, Content.Call(UUID.randomUUID().toString(), callId, kind, video, sdp, candidates, reason, clock(), groupId))
     } catch (e: CancellationException) { throw e } catch (e: Exception) { false }
 
     /**
      * Runs [block] under the lock after [ms]. [forget] clears the variable holding this timer first, so that
      * [finish] — which cancels the timers — does not cancel the very coroutine it runs in.
      */
-    private fun after(ms: Long, forget: () -> Unit, block: suspend () -> Unit): Job = scope.launch {
+    internal fun after(ms: Long, forget: () -> Unit, block: suspend () -> Unit): Job = scope.launch {
         delay(ms)
         lock.withLock { forget(); block() }
     }

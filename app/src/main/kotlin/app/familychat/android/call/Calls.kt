@@ -1,5 +1,6 @@
 package app.familychat.android.call
 
+import app.familychat.core.call.GroupCallInfo
 import android.app.Application
 import android.content.Context
 import androidx.lifecycle.Lifecycle
@@ -36,12 +37,15 @@ class Calls(private val app: Application, private val container: AppContainer) {
     val notifier = CallNotifier(app, container)
     /** The call this phone is in; for a moment after it ended, the ended call. */
     val state = MutableStateFlow<CallState?>(null)
+    /** The calls known to be running in this phone's groups, by group: they can be joined. */
+    val ongoing = MutableStateFlow<Map<String, GroupCallInfo>>(emptyMap())
 
     private val main = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var engine: CallEngine? = null
     /** Where call signals from the server go. Open to the on-device tests, which let a call come in this way. */
     internal val signals: app.familychat.core.call.CallSignals? get() = engine
     private var watching: Job? = null
+    private var watchingGroups: Job? = null
 
     fun attach(e: CallEngine) {
         engine = e
@@ -51,17 +55,22 @@ class Calls(private val app: Application, private val container: AppContainer) {
             var last: CallState? = null
             e.state.collect { s -> state.value = s; runCatching { react(last, s) }; last = s }
         }
+        watchingGroups = main.launch { e.ongoing.collect { ongoing.value = it } }
     }
 
     /** The account is gone from this phone: end whatever is going on. */
     suspend fun detach() {
         runCatching { engine?.hangUp() }
-        watching?.cancel(); watching = null; engine = null
-        main.launch { quiet(); state.value = null }
+        watching?.cancel(); watching = null; watchingGroups?.cancel(); watchingGroups = null; engine = null
+        main.launch { quiet(); state.value = null; ongoing.value = emptyMap() }
     }
 
     /** Calls someone. False if this phone is in a call already or there is no connection to the server. */
     suspend fun call(peerUserId: String, video: Boolean): Boolean = engine?.call(peerUserId, video) ?: false
+    /** Calls a group — everyone in it rings — or joins the call that is running in it. False as for [call]. */
+    suspend fun callGroup(groupId: String, video: Boolean): Boolean = engine?.callGroup(groupId, video) ?: false
+    /** Joins the call that is running in a group, and only that: false if it is over (nobody is made to ring). */
+    suspend fun joinGroup(groupId: String, video: Boolean): Boolean = engine?.joinGroup(groupId, video) ?: false
     fun accept() { container.scope.launch { engine?.accept() } }
     fun decline() { container.scope.launch { engine?.decline() } }
     fun hangUp() { container.scope.launch { engine?.hangUp() } }
@@ -86,7 +95,12 @@ class Calls(private val app: Application, private val container: AppContainer) {
                 if (ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) CallActivity.show(app)
                 notifier.incoming(s)
             }
-            CallPhase.CALLING -> { audio.begin(s.camera); if (entered) CallService.start(app) }
+            CallPhase.CALLING -> {
+                audio.begin(s.camera)
+                // A group's call has nobody who says "it rings here": the tone starts with the call.
+                if (s.groupId != null && entered) audio.ringback()
+                if (entered) CallService.start(app)
+            }
             CallPhase.RINGING_THERE -> { audio.begin(s.camera); if (before?.phase != CallPhase.RINGING_THERE) audio.ringback(); if (entered) CallService.start(app) }
             CallPhase.CONNECTING, CallPhase.ACTIVE -> {
                 audio.stopRinging(); audio.stopTone()

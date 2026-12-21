@@ -46,6 +46,8 @@ class RoomMessageStore(db: AppDb) : MessageStore {
 
     override suspend fun insert(m: ChatMessage): Boolean = dao.insertIfAbsent(m.toEntity())
 
+    override suspend fun setBody(peerUserId: String, outgoing: Boolean, id: String, body: String): Boolean = dao.setBody(peerUserId, outgoing, id, body) > 0
+
     override suspend fun outgoing(id: String): ChatMessage? = dao.outgoing(id)?.toChatMessage()
 
     override suspend fun message(peerUserId: String, outgoing: Boolean, id: String): ChatMessage? =

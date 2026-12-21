@@ -46,6 +46,36 @@ class CallContentTest {
         assertNull(signal(CallSignal.RINGING).copy(groupId = "nope").sanitized())
     }
 
+    // ---- who is in a group's call
+
+    private val group = "99999999-9999-9999-9999-999999999999"
+    private fun presence(kind: String, members: List<String> = emptyList()) =
+        Content.GroupCall("77777777-7777-7777-7777-777777777777", "11111111-1111-1111-1111-111111111111", group, kind, video = true, members = members, sentAt = 5)
+
+    @Test fun `ringing, joining and leaving a group call survive the trip`() {
+        for (kind in listOf("ring", "join", "leave")) {
+            val sent = presence(kind, listOf("22222222-2222-2222-2222-222222222222"))
+            assertEquals(sent, contentFromPaddedBytes(sent.toPaddedBytes()))
+            assertEquals(sent, sent.sanitized())
+        }
+    }
+
+    @Test fun `group call news names a real group and call, and at most the allowed number of people`() {
+        val people = List(MAX_CALL_PEOPLE + 3) { "%08d-0000-0000-0000-000000000000".format(it) }
+        val s = assertNotNull(presence("join", people + people.first() + "junk").sanitized())
+        assertEquals(people.take(MAX_CALL_PEOPLE), s.members)
+        assertNull(presence("join").copy(groupId = "nope").sanitized())
+        assertNull(presence("join").copy(callId = "nope").sanitized())
+        assertNull(presence("join").copy(id = "").sanitized())
+    }
+
+    @Test fun `group call news of a kind a later version adds is dropped, not an error`() {
+        // Kinds are words, not a fixed list: an app that learns a new one must not break the phones that have not.
+        val later = presence("raise-hand")
+        assertEquals(later, contentFromPaddedBytes(later.toPaddedBytes()))
+        assertNull(later.sanitized())
+    }
+
     @Test fun `a kind this version does not know is told apart from a broken one`() {
         fun padded(json: String) = json.toByteArray() + byteArrayOf(0x80.toByte()) + ByteArray(160 - json.length - 1)
         assertEquals("poll", assertFailsWith<UnsupportedContentException> { contentFromPaddedBytes(padded("""{"t":"poll","id":"1"}""")) }.type)

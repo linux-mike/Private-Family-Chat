@@ -1,5 +1,7 @@
 package app.familychat.android.call
 
+import app.familychat.protocol.groupIdOf
+import app.familychat.protocol.groupChatId
 import kotlinx.coroutines.Job
 import android.Manifest
 import android.app.Notification
@@ -57,8 +59,14 @@ class CallNotifier(private val context: Context, private val container: AppConta
         nm.createNotificationChannel(NotificationChannel(CH_MISSED, context.getString(R.string.channel_calls_missed), NotificationManager.IMPORTANCE_HIGH))
     }
 
-    private suspend fun person(userId: String) = Person.Builder()
-        .setName(container.contacts.get(userId)?.displayName ?: context.getString(R.string.unknown_name)).setKey(userId).setImportant(true).build()
+    private suspend fun name(userId: String) = container.contacts.get(userId)?.displayName ?: context.getString(R.string.unknown_name)
+    private suspend fun person(userId: String) = Person.Builder().setName(name(userId)).setKey(userId).setImportant(true).build()
+    /** Whom a call is with, as Android shows it: the person, or — a group's call — the group. */
+    private suspend fun with(s: CallState): Person {
+        val groupId = s.groupId ?: return person(s.peerUserId)
+        return Person.Builder().setName(container.groups.group(groupId)?.name?.takeIf { it.isNotBlank() } ?: context.getString(R.string.unknown_name))
+            .setKey(groupChatId(groupId)).setImportant(true).build()
+    }
 
     private fun screen(action: String? = null, request: Int = 0) = PendingIntent.getActivity(context, request,
         CallActivity.intent(context).setAction(action), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
@@ -69,7 +77,9 @@ class CallNotifier(private val context: Context, private val container: AppConta
     fun incoming(s: CallState) {
         if (!granted(context, Manifest.permission.POST_NOTIFICATIONS) && Build.VERSION.SDK_INT >= 33) return
         main.launch {
-            val who = person(s.peerUserId)
+            val who = with(s)
+            val text = if (s.groupId != null) context.getString(if (s.video) R.string.call_group_incoming_video else R.string.call_group_incoming_voice, name(s.peerUserId))
+                else context.getString(if (s.video) R.string.call_incoming_video else R.string.call_incoming_voice)
             // Still ringing? Looking up the name took a moment.
             val now = container.calls.state.value
             if (now?.callId != s.callId || now.phase != CallPhase.RINGING_HERE) return@launch
@@ -77,7 +87,7 @@ class CallNotifier(private val context: Context, private val container: AppConta
                 .setSmallIcon(R.drawable.ic_stat_chat)
                 .setColor(ContextCompat.getColor(context, R.color.royal_blue))
                 .setContentTitle(who.name)
-                .setContentText(context.getString(if (s.video) R.string.call_incoming_video else R.string.call_incoming_voice))
+                .setContentText(text)
                 .setStyle(NotificationCompat.CallStyle.forIncomingCall(who, act(CallActionReceiver.DECLINE), screen(CallActivity.ACTION_ACCEPT, 1)).setIsVideo(s.video))
                 .setCategory(NotificationCompat.CATEGORY_CALL)
                 .setPriority(NotificationCompat.PRIORITY_MAX)
@@ -106,7 +116,7 @@ class CallNotifier(private val context: Context, private val container: AppConta
     /** The notification of the call in progress; it belongs to [CallService]. */
     suspend fun ongoing(s: CallState): Notification {
         val b = ongoingBase()
-        val who = person(s.peerUserId)
+        val who = with(s)
         b.setContentTitle(who.name)
             .setContentText(context.getString(when (s.phase) {
                 CallPhase.CALLING -> R.string.call_calling
@@ -120,10 +130,14 @@ class CallNotifier(private val context: Context, private val container: AppConta
         return b.build()
     }
 
+    /** [peerUserId]: the chat the call belongs to — a person, or a group's chat. */
     fun missed(peerUserId: String, video: Boolean) {
         if (!granted(context, Manifest.permission.POST_NOTIFICATIONS) && Build.VERSION.SDK_INT >= 33) return
         main.launch {
-            val who = person(peerUserId)
+            val groupId = groupIdOf(peerUserId)
+            val title = if (groupId == null) name(peerUserId) else container.groups.group(groupId)?.name?.takeIf { it.isNotBlank() } ?: context.getString(R.string.unknown_name)
+            val text = if (groupId == null) context.getString(if (video) R.string.call_missed_video else R.string.call_missed_voice)
+                else context.getString(if (video) R.string.call_group_missed_video else R.string.call_group_missed_voice)
             val id = 500_000_000 + (peerUserId.hashCode() and 0x0FFFFFFF)
             val open = PendingIntent.getActivity(context, id,
                 Intent(context, MainActivity::class.java).putExtra(Notifier.EXTRA_PEER, peerUserId).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
@@ -131,8 +145,8 @@ class CallNotifier(private val context: Context, private val container: AppConta
             val n = NotificationCompat.Builder(context, CH_MISSED)
                 .setSmallIcon(R.drawable.ic_stat_chat)
                 .setColor(ContextCompat.getColor(context, R.color.royal_blue))
-                .setContentTitle(who.name)
-                .setContentText(context.getString(if (video) R.string.call_missed_video else R.string.call_missed_voice))
+                .setContentTitle(title)
+                .setContentText(text)
                 .setCategory(NotificationCompat.CATEGORY_MISSED_CALL)
                 .setAutoCancel(true).setContentIntent(open)
                 .build()
