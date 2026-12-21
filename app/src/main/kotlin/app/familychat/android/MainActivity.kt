@@ -1,0 +1,160 @@
+package app.familychat.android
+
+import app.familychat.android.call.CallActivity
+import app.familychat.core.call.CallPhase
+import app.familychat.protocol.groupChatId
+import app.familychat.protocol.groupIdOf
+import app.familychat.android.ui.groups.AddMembersScreen
+import app.familychat.android.ui.groups.GroupInfoScreen
+import app.familychat.android.ui.groups.NewGroupScreen
+import android.net.Uri
+import app.familychat.android.ui.media.ChatMediaScreen
+import app.familychat.android.ui.media.MediaViewerScreen
+import app.familychat.core.msg.ChatMessage
+import android.content.Intent
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import kotlinx.coroutines.launch
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
+import app.familychat.android.data.AccountEntity
+import app.familychat.android.sync.ConnectionService
+import app.familychat.android.sync.Notifier
+import app.familychat.android.ui.admin.InviteScreen
+import app.familychat.android.ui.chat.ChatScreen
+import app.familychat.android.ui.chats.ChatListScreen
+import app.familychat.android.ui.members.ContactScreen
+import app.familychat.android.ui.members.MembersScreen
+import app.familychat.android.ui.onboarding.OnboardingScreen
+import app.familychat.android.ui.onboarding.RemovedScreen
+import app.familychat.android.ui.onboarding.SetupScreen
+import app.familychat.android.ui.profile.ProfileScreen
+import app.familychat.android.ui.settings.SettingsScreen
+import app.familychat.android.ui.theme.FamilyChatTheme
+
+class MainActivity : ComponentActivity() {
+    private var inviteCode by mutableStateOf<String?>(null)
+    private var chatToOpen by mutableStateOf<String?>(null)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) read(intent)
+        val container = (application as FamilyChatApp).container
+        setContent {
+            FamilyChatTheme {
+                val session by container.session.collectAsStateWithLifecycle()
+                var showSetup by rememberSaveable { mutableStateOf(false) }
+                when (val s = session) {
+                    Session.Loading -> Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                        Box(contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                    }
+                    Session.NoAccount -> {
+                        // Whoever passes through joining sees the permissions page next.
+                        androidx.compose.runtime.SideEffect { showSetup = true }
+                        OnboardingScreen(inviteCode)
+                    }
+                    Session.Removed -> RemovedScreen { container.scope.launch { container.acknowledgeRemoved() } }
+                    is Session.Active ->
+                        if (showSetup) SetupScreen { showSetup = false; inviteCode = null }
+                        else MainNav(s.account, chatToOpen) { chatToOpen = null }
+                }
+            }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        // If Android refused the background start earlier, the app being visible makes it allowed now.
+        val container = (application as FamilyChatApp).container
+        if (container.session.value is Session.Active) ConnectionService.start(this)
+        // A call is ringing and the app was opened by hand (its notifications may be switched off, so there was no
+        // banner to tap): the call comes first.
+        if (container.calls.state.value?.let { !it.over && it.phase == CallPhase.RINGING_HERE } == true) CallActivity.show(this)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        read(intent)
+    }
+
+    private fun read(intent: Intent?) {
+        intent ?: return
+        intent.getStringExtra(Notifier.EXTRA_PEER)?.let { chatToOpen = it }
+        val data = intent.data ?: return
+        val code = when (data.scheme) {
+            "familychat" -> data.pathSegments.firstOrNull()
+            "https" -> data.pathSegments.getOrNull(1)
+            else -> null
+        }
+        if (!code.isNullOrBlank() && code.length <= 20 && code.all { it.isLetterOrDigit() || it == '-' }) inviteCode = code.uppercase()
+    }
+}
+
+@Composable
+private fun MainNav(account: AccountEntity, chatToOpen: String?, onChatOpened: () -> Unit) {
+    val nav = rememberNavController()
+    // A group's chat id has a colon in it: encoded, so that it stays one piece of the route.
+    fun openChat(id: String) = nav.navigate("chat/${Uri.encode(id)}") { popUpTo("chats"); launchSingleTop = true }
+    LaunchedEffect(chatToOpen) {
+        if (chatToOpen != null) { openChat(chatToOpen); onChatOpened() }
+    }
+    // The message id came from the other phone: encoded, so that nothing in it can be read as part of the route.
+    fun view(peer: String, m: ChatMessage) = nav.navigate("view/${Uri.encode(peer)}/${if (m.outgoing) "out" else "in"}/${Uri.encode(m.id)}") { launchSingleTop = true }
+    fun media(chatId: String) = nav.navigate("media/${Uri.encode(chatId)}")
+    val back: () -> Unit = { nav.popBackStack() }
+    NavHost(nav, startDestination = "chats") {
+        composable("chats") {
+            ChatListScreen(account.isAdmin, onOpenChat = ::openChat, onNewChat = { nav.navigate("members") }, onNewGroup = { nav.navigate("newgroup") },
+                onProfile = { nav.navigate("profile") }, onInvite = { nav.navigate("invite") }, onSettings = { nav.navigate("settings") },
+                onCalls = { nav.navigate("calls") })
+        }
+        composable("chat/{id}") { entry ->
+            val id = entry.arguments?.getString("id").orEmpty()
+            val groupId = groupIdOf(id)
+            ChatScreen(id, onBack = back, onContact = { nav.navigate(if (groupId != null) "group/$groupId" else "contact/$id") },
+                onMedia = { media(id) }, onView = { view(id, it) })
+        }
+        composable("members") { MembersScreen(onBack = back, onPick = ::openChat, onNewGroup = { nav.navigate("newgroup") }) }
+        composable("newgroup") { NewGroupScreen(onBack = back, onCreated = ::openChat) }
+        composable("group/{id}") { entry ->
+            val id = entry.arguments?.getString("id").orEmpty()
+            GroupInfoScreen(id, onBack = back, onMedia = { media(groupChatId(id)) }, onAddMembers = { nav.navigate("group/$id/add") },
+                onMessage = ::openChat, onViewMember = { nav.navigate("contact/$it") }, onDeleted = { nav.popBackStack("chats", inclusive = false) })
+        }
+        composable("group/{id}/add") { entry -> AddMembersScreen(entry.arguments?.getString("id").orEmpty(), onBack = back) }
+        composable("contact/{id}") { entry ->
+            val id = entry.arguments?.getString("id").orEmpty()
+            ContactScreen(id, account.isAdmin, onBack = back, onMessage = { openChat(id) }, onMedia = { media(id) })
+        }
+        composable("media/{id}") { entry ->
+            val id = entry.arguments?.getString("id").orEmpty()
+            ChatMediaScreen(id, onBack = back, onView = { view(id, it) })
+        }
+        composable("view/{id}/{direction}/{message}") { entry ->
+            MediaViewerScreen(entry.arguments?.getString("id").orEmpty(), entry.arguments?.getString("direction") == "out",
+                entry.arguments?.getString("message").orEmpty(), onBack = back)
+        }
+        composable("calls") { app.familychat.android.ui.calls.CallsScreen(onBack = back, onOpenChat = ::openChat) }
+        composable("profile") { ProfileScreen(account, onBack = back) }
+        composable("invite") { InviteScreen(onBack = back) }
+        composable("settings") { SettingsScreen(onBack = back) }
+    }
+}

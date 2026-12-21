@@ -1,0 +1,896 @@
+package app.familychat.core.msg
+
+import app.familychat.core.crypto.AttachmentCipher
+import app.familychat.core.crypto.AttachmentInvalidException
+import app.familychat.core.net.MediaRejectedException
+import app.familychat.protocol.b64
+import app.familychat.protocol.unb64
+import app.familychat.protocol.AttachmentKind
+import app.familychat.protocol.MAX_ATTACHMENT_BYTES
+import java.io.File
+import app.familychat.core.crypto.CryptoEngine
+import app.familychat.core.crypto.Decrypted
+import app.familychat.core.crypto.KeyMaterial
+import app.familychat.core.crypto.PeerAddress
+import app.familychat.core.net.ApiCallException
+import app.familychat.core.net.ChatConnection
+import app.familychat.core.net.ConnState
+import app.familychat.core.net.ServerApi
+import app.familychat.protocol.ClientFrame
+import app.familychat.protocol.GroupAction
+import app.familychat.protocol.GroupMemberWire
+import app.familychat.protocol.MAX_GROUP_MEMBERS
+import app.familychat.protocol.contentFromJson
+import app.familychat.protocol.groupIdOf
+import app.familychat.protocol.isGroupChat
+import app.familychat.protocol.toJson
+import app.familychat.protocol.Content
+import app.familychat.protocol.ReceiptKind
+import app.familychat.protocol.RegisterRequest
+import app.familychat.protocol.RegisterResponse
+import app.familychat.protocol.ServerFrame
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.signal.libsignal.protocol.state.SignalProtocolStore
+import java.io.IOException
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+private const val PRIMARY_DEVICE = 1
+private val GROUP_ID = Regex("[0-9a-fA-F-]{36}")
+/** How many messages from not-yet-known group members are held back, and for how long. */
+private const val EARLY_KEPT = 200
+private const val EARLY_KEPT_MS = 3_600_000L
+private const val PREKEY_LOW_WATER = 20
+private const val PREKEY_BATCH = 100
+private const val RESYNC_MIN_INTERVAL_MS = 60_000L
+private const val MAX_BODY_CHARS = 16_000
+private const val MAX_ID_CHARS = 64
+
+/** Generates this device's keys, registers with the invite, and returns the new account. */
+suspend fun registerAccount(api: ServerApi, signalStore: SignalProtocolStore, inviteCode: String, displayName: String): RegisterResponse =
+    api.register(RegisterRequest(inviteCode, displayName, KeyMaterial.generateInitial(signalStore)))
+
+/**
+ * The client's send/receive pipeline: encrypts and queues outgoing messages, decrypts incoming ones,
+ * keeps ticks up to date, and recovers by itself from reconnects, duplicates and broken sessions.
+ */
+class MessageEngine(
+    private val self: PeerAddress,
+    private val api: ServerApi,
+    private val connection: ChatConnection,
+    private val crypto: CryptoEngine,
+    private val signalStore: SignalProtocolStore,
+    private val store: MessageStore,
+    private val scope: CoroutineScope,
+    /** Reserves [count] unused prekey ids and returns the first; must survive restarts. */
+    private val preKeyIds: suspend (count: Int) -> Int,
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val typingTimeoutMs: Long = 6_000,
+    /** Where storage and encryption run. Callers may be on a UI thread; the engine never works there. */
+    private val dispatcher: CoroutineDispatcher = Dispatchers.Default,
+    /** How often unsent messages and receipts are tried again while connected. */
+    private val retryIntervalMs: Long = 30_000,
+    /** How long to wait for the server's answer to a send before sending it again. */
+    private val inFlightTimeoutMs: Long = 20_000,
+    /** Where received files are kept, readable. Nothing but finished, verified files is ever in here. */
+    private val mediaDir: File = File(System.getProperty("java.io.tmpdir"), "familychat/${self.userId}/media"),
+    /** Scratch space for files being encrypted, uploaded, downloaded or checked. Emptied on start. */
+    private val tempDir: File = File(System.getProperty("java.io.tmpdir"), "familychat/${self.userId}/tmp"),
+    /** How many times in a row a file upload may fail before the message is marked as not sent. */
+    private val uploadAttempts: Int = 4,
+    /** How long to wait after the [attempt]-th failed upload (1 = first) before the next try. */
+    private val uploadBackoffMs: (attempt: Int) -> Long = { attempt -> 30_000L shl (attempt - 1) },
+    /** Which received files are fetched without asking. */
+    private val autoDownload: (MessageAttachment) -> Boolean = { (it.kind == AttachmentKind.IMAGE || it.kind == AttachmentKind.VOICE) && it.size <= 16L * 1024 * 1024 },
+    private val maxAttachmentBytes: Long = MAX_ATTACHMENT_BYTES,
+    /** Ask the server to drop its copy once a file is safely here. Off for a peer that passes files on unopened. */
+    private val deleteAfterDownload: Boolean = true,
+    private val groups: GroupStore = InMemoryGroupStore(),
+) {
+    private val _events = MutableSharedFlow<EngineEvent>(extraBufferCapacity = 512, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    val events: SharedFlow<EngineEvent> = _events
+
+    /** Where call signalling goes. Without it, calls are ignored. */
+    @Volatile var calls: app.familychat.core.call.CallSignals? = null
+    /**
+     * Sends one call signal now. Not kept for later like a message: a call that cannot be arranged now is over.
+     * False if there is no connection or the other phone's keys could not be fetched.
+     */
+    suspend fun sendCallSignal(toUserId: String, signal: Content.Call): Boolean = withContext(dispatcher) {
+        if (connection.state.value != ConnState.CONNECTED) return@withContext false
+        sendLock.withLock {
+            try { sendEncrypted(toUserId, signal, "c:${signal.id}") } catch (e: ApiCallException) { false } catch (e: IOException) { false }
+        }
+    }
+
+    /** Keeps the line of a call (made, taken or missed) in its chat. */
+    suspend fun recordCall(message: ChatMessage) = withContext(dispatcher) {
+        if (store.insert(message)) _events.emit(EngineEvent.MessageReceived(message))
+    }
+
+    /** Which connection the frames handled last came over, and whether what waited on the server is still arriving. */
+    private var seenConnection = -1
+    private var backlog = true
+
+    private val sendLock = Mutex()
+    /** What a send in flight belongs to (a message id or a receipt id) and when it left, on [monotonicMs]. */
+    /** [to] is set for one member's copy of a group message. */
+    private class InFlight(val id: String, val at: Long, val to: String? = null)
+    /** clientMsgId → send awaiting the server's answer. An entry older than [inFlightTimeoutMs] counts as lost. */
+    private val inFlight = ConcurrentHashMap<String, InFlight>()
+    private val receiptsInFlight = ConcurrentHashMap<String, InFlight>()
+    private val lastResync = ConcurrentHashMap<String, Long>()
+    private val lastResyncServed = ConcurrentHashMap<String, Long>()
+    private fun monotonicMs() = System.nanoTime() / 1_000_000
+    private val typingTimers = ConcurrentHashMap<String, Job>()
+    /** Uploads ("up:id") and downloads ("down:peer/id") that are running right now. */
+    private val transfers: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    /** Per message whose upload failed: how often in a row, and the earliest moment (on [monotonicMs]) for the next try. */
+    private class UploadTry(val count: Int, val notBefore: Long)
+    private val notInGroupSaid = ConcurrentHashMap<String, Long>()
+    private val uploadTries = ConcurrentHashMap<String, UploadTry>()
+    private var jobs: List<Job> = emptyList()
+
+    @Synchronized fun start() {
+        if (jobs.any { it.isActive }) return
+        // Whatever is in the scratch folder belongs to transfers that died with the previous run.
+        if (transfers.isEmpty()) tempDir.listFiles()?.forEach { it.delete() }
+        jobs = listOf(
+            scope.launch { connection.incoming.collect { frame -> guarded("frame") { handle(frame) } } },
+            scope.launch {
+                connection.state.collect { state ->
+                    when (state) {
+                        ConnState.CONNECTED -> guarded("connect") { onConnected() }
+                        ConnState.UNAUTHORIZED -> _events.emit(EngineEvent.Unauthorized)
+                        else -> { inFlight.clear(); receiptsInFlight.clear() }
+                    }
+                }
+            },
+            scope.launch {
+                while (isActive) {
+                    delay(retryIntervalMs)
+                    if (connection.state.value == ConnState.CONNECTED) guarded("retry") { flushOutbox(); flushReceipts() }
+                }
+            },
+        )
+        connection.start()
+    }
+
+    @Synchronized fun stop() {
+        connection.stop()
+        jobs.forEach { it.cancel() }
+        jobs = emptyList()
+        typingTimers.values.forEach { it.cancel() }
+        typingTimers.clear()
+    }
+
+    /** Stores the message first (so it survives anything), then sends it now or as soon as there is a connection. */
+    suspend fun sendText(peerUserId: String, body: String): ChatMessage {
+        require(body.isNotEmpty() && body.length <= MAX_BODY_CHARS) { "message must be 1 to $MAX_BODY_CHARS characters" }
+        val msg = ChatMessage(UUID.randomUUID().toString(), peerUserId, true, body, clock(), null, MsgStatus.PENDING)
+        withContext(dispatcher) { queue(msg) }
+        return msg
+    }
+
+    /**
+     * Sends [file] with an optional [caption]. The file must stay where it is: it is what the chat shows for this message.
+     * Like [sendText], the message is stored first and goes out now or later.
+     */
+    suspend fun sendAttachment(peerUserId: String, file: File, meta: OutgoingAttachment, caption: String = ""): ChatMessage {
+        require(caption.length <= MAX_BODY_CHARS) { "caption must be at most $MAX_BODY_CHARS characters" }
+        val attachment = MessageAttachment(meta.kind, meta.mime, meta.fileName, file.length(), meta.width, meta.height, meta.durationMs,
+            meta.preview, localPath = file.absolutePath)
+        val msg = ChatMessage(UUID.randomUUID().toString(), peerUserId, true, caption, clock(), null, MsgStatus.PENDING, attachment = attachment)
+        withContext(dispatcher) { queue(msg) }
+        return msg
+    }
+
+    /**
+     * Sends on a file that is already on the server, without fetching or uploading it again. Only works while the
+     * server still has it, so it suits a peer that passes files on unopened (the echo contact).
+     */
+    suspend fun forwardAttachment(peerUserId: String, attachment: MessageAttachment, caption: String = ""): ChatMessage {
+        require(caption.length <= MAX_BODY_CHARS) { "caption must be at most $MAX_BODY_CHARS characters" }
+        requireNotNull(attachment.toWire()) { "the file is not on the server" }
+        val msg = ChatMessage(UUID.randomUUID().toString(), peerUserId, true, caption, clock(), null, MsgStatus.PENDING,
+            attachment = attachment.copy(localPath = null, transfer = TransferState.DONE, failure = null))
+        withContext(dispatcher) { queue(msg) }
+        return msg
+    }
+
+    /** Fetches the file of a received message. Does nothing if it is already here or being fetched. */
+    suspend fun download(peerUserId: String, messageId: String) = withContext(dispatcher) {
+        guarded("download") { fetch(peerUserId, messageId) }
+    }
+
+    /** Puts a FAILED message back in the queue. */
+    suspend fun retry(messageId: String) = withContext(dispatcher) {
+        uploadTries.remove(messageId)   // asked for by a person: no waiting, and the count of failed tries starts again
+        if (store.setOutgoingStatus(messageId, MsgStatus.PENDING)) _events.emit(EngineEvent.StatusChanged(messageId, MsgStatus.PENDING))
+        store.outgoing(messageId)?.takeIf { it.status == MsgStatus.PENDING }?.let { guarded("send") { transmit(it) } }
+    }
+
+    suspend fun markRead(peerUserId: String) = withContext(dispatcher) {
+        val marks = store.markIncomingRead(peerUserId)
+        if (marks.isEmpty()) return@withContext
+        // Each sender is told about their own messages: in a group that is several people.
+        for ((sender, theirs) in marks.groupBy({ it.senderUserId }, { it.id })) store.enqueueReceipt(sender, ReceiptKind.READ, theirs)
+        guarded("receipt") { flushReceipts() }
+    }
+
+    // ---- groups ----
+
+    /** Creates a group with this person as its admin and tells the members. [photo] is a small JPEG, base64. */
+    suspend fun createGroup(name: String, memberIds: List<String>, description: String = "", photo: String? = null): Group = withContext(dispatcher) {
+        val me = self.userId
+        val others = memberIds.distinct().filter { it != me }
+        val group = Group(UUID.randomUUID().toString(), name, description, photo,
+            listOf(GroupMember(me, true, since = 1)) + others.map { GroupMember(it, since = 1) }, 1, me, clock(), selfSince = 1)
+        publish(null, group, GroupAction.CREATED, others)
+    }
+
+    suspend fun renameGroup(groupId: String, name: String): Group = change(groupId, GroupAction.RENAMED) { it.copy(name = name) }
+    suspend fun describeGroup(groupId: String, description: String): Group = change(groupId, GroupAction.DESCRIPTION) { it.copy(description = description) }
+    suspend fun setGroupPhoto(groupId: String, photo: String?): Group = change(groupId, GroupAction.PHOTO) { it.copy(photo = photo) }
+
+    suspend fun addMembers(groupId: String, userIds: List<String>): Group {
+        val fresh = userIds.distinct()
+        // Each newcomer's membership is dated with the revision it starts at: see Content.GroupUpdate.memberSince.
+        return change(groupId, GroupAction.ADDED, fresh) { g -> g.copy(members = g.members + fresh.filterNot(g::has).map { GroupMember(it, since = g.revision + 1) }) }
+    }
+
+    suspend fun removeMember(groupId: String, userId: String): Group {
+        require(userId != self.userId) { "to go yourself, leave the group" }
+        return change(groupId, GroupAction.REMOVED, listOf(userId)) { g -> g.copy(members = g.members.filter { it.userId != userId }) }
+    }
+
+    suspend fun setAdmin(groupId: String, userId: String, admin: Boolean): Group =
+        change(groupId, if (admin) GroupAction.PROMOTED else GroupAction.DEMOTED, listOf(userId)) { g ->
+            g.copy(members = g.members.map { if (it.userId == userId) it.copy(admin = admin) else it })
+        }
+
+    /** Leaves the group. The chat stays on this phone; nothing more arrives in it. */
+    suspend fun leaveGroup(groupId: String): Group = change(groupId, GroupAction.LEFT) { g -> g.withoutMember(self.userId) }
+
+    private suspend fun change(groupId: String, action: GroupAction, subjects: List<String> = emptyList(), edit: (Group) -> Group): Group = withContext(dispatcher) {
+        val me = self.userId
+        val current = checkNotNull(groups.group(groupId)) { "no such group" }
+        check(current.has(me)) { "you are not in this group" }
+        if (action != GroupAction.LEFT) check(current.isAdmin(me)) { "only an admin can change the group" }
+        // Leaving is not a change of the group's details: it does not count up the revision, on this phone or others.
+        val next = if (action == GroupAction.LEFT) edit(current) else edit(current).copy(revision = current.revision + 1, lastEditor = me)
+        publish(current, next, action, subjects)
+    }
+
+    /** Stores the new state, writes the line for the chat, and sends both to everyone who was or now is a member. */
+    private suspend fun publish(before: Group?, wanted: Group, action: GroupAction, subjects: List<String>): Group {
+        val me = self.userId
+        if (action == GroupAction.LEFT && wanted.members.isEmpty()) {
+            // The last person leaves: there is nobody to tell. The line in the chat is all that is written.
+            groups.save(wanted)
+            val line = Content.GroupUpdate(UUID.randomUUID().toString(), wanted.id, wanted.revision, wanted.name, "", null, listOf(GroupMemberWire(me)), action, emptyList(), clock())
+            store.insert(ChatMessage(line.id, wanted.chatId, true, line.toJson(), line.sentAt, null, MsgStatus.SENT, MsgKind.GROUP_NOTE))
+            _events.emit(EngineEvent.GroupChanged(wanted.id))
+            return wanted
+        }
+        val update = requireNotNull(Content.GroupUpdate(UUID.randomUUID().toString(), wanted.id, wanted.revision, wanted.name, wanted.description,
+            wanted.photo, wanted.members.map { GroupMemberWire(it.userId, it.admin, it.since) }, action, subjects, clock(),
+            memberSince = if (action == GroupAction.LEFT) (before?.members?.firstOrNull { it.userId == me }?.since ?: wanted.selfSince) else 0,
+        ).sanitized()) { "a group needs a name and 1 to $MAX_GROUP_MEMBERS members" }
+        require(action == GroupAction.LEFT || update.members.any { it.admin }) { "a group needs an admin" }
+        val next = wanted.copy(name = update.name, description = update.description, photo = update.photo)
+        groups.save(next)
+        val note = ChatMessage(update.id, next.chatId, true, update.toJson(), update.sentAt, null, MsgStatus.PENDING, MsgKind.GROUP_NOTE)
+        store.insert(note)
+        val old = before?.members.orEmpty().map { it.userId }
+        val now = next.members.map { it.userId }
+        // Newcomers first: they must know the group before anyone writes to them in it.
+        store.addDeliveries(note.id, ((now - old.toSet()) + old + now).distinct() - me)
+        for (gone in old - now.toSet()) stopWaitingFor(next.chatId, gone, except = note.id)
+        _events.emit(EngineEvent.GroupChanged(next.id))
+        guarded("send") { transmit(note) }
+        showEarly(next)
+        return next
+    }
+
+    /** [userId] is out of the group: earlier messages no longer wait for that phone to confirm them. */
+    private suspend fun stopWaitingFor(chatId: String, userId: String, except: String? = null) {
+        for (id in store.dropOpenDeliveries(chatId, userId, except).distinct()) settle(id)
+    }
+
+    /**
+     * Someone wrote to this phone in a group it is no longer in — their phone missed that. Tell it (again), at most
+     * once in ten minutes per person and group.
+     */
+    private suspend fun sayNotInGroup(toUserId: String, group: Group) {
+        val key = "${group.id}|$toUserId"
+        val now = monotonicMs()
+        if (notInGroupSaid[key]?.let { now - it < 600_000 } == true) return
+        notInGroupSaid[key] = now
+        // It says nothing about the group itself: the receiver only takes from it that this person is out.
+        val update = Content.GroupUpdate(UUID.randomUUID().toString(), group.id, group.revision.coerceAtLeast(1), "-", "", null,
+            listOf(GroupMemberWire(toUserId)), GroupAction.LEFT, emptyList(), clock(), memberSince = group.selfSince)
+        sendLock.withLock {
+            try { sendEncrypted(toUserId, update, "x:${UUID.randomUUID()}") } catch (e: ApiCallException) { } catch (e: IOException) { }
+        }
+    }
+
+    /**
+     * Someone who is not in the group wrote into it — their phone holds a change that lost against another one, or
+     * missed that they were removed. An admin's phone tells them how the group stands, at most once in ten minutes
+     * per person and group. (A phone that is merely ahead of this one ignores that: its revision is newer.)
+     */
+    private suspend fun sayNotAMember(toUserId: String, group: Group) {
+        if (!group.isAdmin(self.userId)) return
+        val key = "${group.id}|$toUserId|out"
+        val now = monotonicMs()
+        if (notInGroupSaid[key]?.let { now - it < 600_000 } == true) return
+        notInGroupSaid[key] = now
+        val update = Content.GroupUpdate(UUID.randomUUID().toString(), group.id, group.revision, group.name, group.description, null,
+            group.members.map { GroupMemberWire(it.userId, it.admin, it.since) }, GroupAction.REMOVED, listOf(toUserId), clock()).sanitized() ?: return
+        sendLock.withLock {
+            try { sendEncrypted(toUserId, update, "x:${UUID.randomUUID()}") } catch (e: ApiCallException) { } catch (e: IOException) { }
+        }
+    }
+
+    /** Messages from people this phone does not yet know as members: see [onGroupText]. Kept in memory only, and few. */
+    private class Early(val groupId: String, val senderId: String, val content: Content.Text, val serverTimestamp: Long, val at: Long)
+    private val early = ArrayDeque<Early>()
+
+    /** The group changed: what its new members wrote before this phone heard of them is shown now. */
+    private suspend fun showEarly(group: Group) {
+        if (early.isEmpty()) return
+        val now = monotonicMs()
+        early.removeAll { now - it.at > EARLY_KEPT_MS }
+        val due = early.filter { it.groupId == group.id && group.has(it.senderId) }
+        early.removeAll(due)
+        if (group.has(self.userId)) for (e in due) onText(group.chatId, e.senderId, e.content, e.serverTimestamp)
+    }
+
+    private fun Group.withoutMember(userId: String): Group {
+        val rest = members.filter { it.userId != userId }
+        // A group always has an admin: if the last one goes, the longest-standing member takes over.
+        return copy(members = if (rest.isEmpty() || rest.any { it.admin }) rest else listOf(rest.first().copy(admin = true)) + rest.drop(1))
+    }
+
+    /** Stores an outgoing message — for a group, with one delivery per member — and sends it if it can go now. */
+    private suspend fun queue(msg: ChatMessage) {
+        val groupId = groupIdOf(msg.peerUserId)
+        val recipients = if (groupId == null) null else {
+            val g = checkNotNull(groups.group(groupId)) { "no such group" }
+            check(g.has(self.userId)) { "you are not in this group" }
+            g.members.map { it.userId } - self.userId
+        }
+        store.insert(msg)
+        if (recipients != null) store.addDeliveries(msg.id, recipients)
+        guarded("send") { transmit(msg) }
+    }
+
+    fun setTyping(peerUserId: String, typing: Boolean) {
+        if (isGroupChat(peerUserId)) return   // "is typing" in groups is not there yet
+        connection.send(ClientFrame.Typing(peerUserId, typing))
+    }
+
+    // ---- outgoing ----
+
+    private suspend fun onConnected() {
+        inFlight.clear(); receiptsInFlight.clear()
+        flushOutbox()
+        flushReceipts()
+        resumeDownloads()
+        topUpPreKeys()
+    }
+
+    private suspend fun flushOutbox() {
+        // One message that cannot be sent (say, its recipient's keys are broken) must not hold up the ones behind it.
+        for (m in store.pendingOutgoing()) guarded("send") { transmit(m) }
+    }
+
+    private suspend fun transmit(msg: ChatMessage, clientMsgId: String = msg.id) {
+        if (connection.state.value != ConnState.CONNECTED) return
+        val attachment = msg.attachment
+        if (attachment != null && attachment.toWire() == null) {
+            // The file has to be on the server first. That can take minutes, so it runs on its own and never holds
+            // up other messages; when it is done it comes back here.
+            startUpload(msg)
+            return
+        }
+        if (!isGroupChat(msg.peerUserId)) { transmitNow(msg, clientMsgId, msg.peerUserId); return }
+        val deliveries = store.deliveries(msg.id)
+        if (deliveries.none { it.status == MsgStatus.PENDING }) { settle(msg.id); return }
+        for (d in deliveries) if (d.status == MsgStatus.PENDING) transmitNow(msg, copyId(msg.id, d.userId), d.userId)
+    }
+
+    /**
+     * The send id of one member's copy of a group message. The server keeps one message per sender and send id, so
+     * every copy needs its own — and it accepts at most 64 characters, which leaves room for a resend suffix.
+     */
+    private fun copyId(messageId: String, userId: String): String {
+        val who = try {
+            val u = UUID.fromString(userId)
+            java.nio.ByteBuffer.allocate(16).putLong(u.mostSignificantBits).putLong(u.leastSignificantBits).array()
+                .let { java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(it) }
+        } catch (e: IllegalArgumentException) { userId.take(22) }
+        return "${messageId.replace("-", "").take(32)}>$who"
+    }
+
+    /** Works out the ticks of a group message from its deliveries: it is as far as the member who is furthest behind. */
+    private suspend fun settle(messageId: String) {
+        val all = store.deliveries(messageId)
+        val live = all.filter { it.status != MsgStatus.FAILED }   // FAILED: that person is gone from the server
+        val status = when {
+            all.isEmpty() -> MsgStatus.SENT                        // a group of one
+            live.isEmpty() -> MsgStatus.FAILED
+            live.any { it.status == MsgStatus.PENDING } -> return
+            live.all { it.status == MsgStatus.READ } -> MsgStatus.READ
+            live.all { it.status == MsgStatus.READ || it.status == MsgStatus.DELIVERED } -> MsgStatus.DELIVERED
+            else -> MsgStatus.SENT
+        }
+        if (store.setOutgoingStatus(messageId, status)) _events.emit(EngineEvent.StatusChanged(messageId, status))
+    }
+
+    private suspend fun deliveryFailed(messageId: String, userId: String) {
+        if (store.setDelivery(messageId, userId, MsgStatus.FAILED)) settle(messageId)
+    }
+
+    /** What goes over the wire for a stored outgoing message. */
+    private fun contentOf(msg: ChatMessage): Content =
+        if (msg.kind == MsgKind.GROUP_NOTE) contentFromJson(msg.body)
+        else Content.Text(msg.id, msg.body, msg.sentAt, msg.attachment?.toWire(), groupIdOf(msg.peerUserId))
+
+    /** Sends one copy to [toUserId]: the peer, or one member of the group. */
+    private suspend fun transmitNow(msg: ChatMessage, clientMsgId: String, toUserId: String) = sendLock.withLock {
+        val group = isGroupChat(msg.peerUserId)
+        if (connection.state.value != ConnState.CONNECTED) return@withLock
+        val now = monotonicMs()
+        val waiting = inFlight[clientMsgId]
+        // Still waiting for the server's answer. Past the timeout the frame is taken as lost (a connection can die
+        // unnoticed) and goes out again: the server keeps one copy per clientMsgId, so a repeat is harmless.
+        if (waiting != null && now - waiting.at < inFlightTimeoutMs) return@withLock
+        inFlight[clientMsgId] = InFlight(msg.id, now, toUserId.takeIf { group })
+        var sent = false
+        try {
+            sent = sendEncrypted(toUserId, contentOf(msg), clientMsgId)
+        } catch (e: ApiCallException) {
+            // the person is no longer on this server
+            if (e.status == 404) { if (group) deliveryFailed(msg.id, toUserId) else fail(msg.id) }
+        } catch (e: IOException) {
+            // offline or the server is unreachable: the retry loop tries again
+        } finally {
+            // Also on cancellation or an unexpected error: nothing may stay marked as "on its way" when it is not.
+            if (!sent) inFlight.remove(clientMsgId)
+        }
+    }
+
+    // ---- files ----
+
+    private suspend fun changeAttachment(peerUserId: String, outgoing: Boolean, id: String, change: (MessageAttachment) -> MessageAttachment) {
+        if (store.updateAttachment(peerUserId, outgoing, id, change)) _events.emit(EngineEvent.AttachmentChanged(peerUserId, outgoing, id))
+    }
+
+    private fun startUpload(msg: ChatMessage) {
+        val tag = "up:${msg.id}"
+        // After a failed try the next one waits, longer each time: a weak connection must not send the same
+        // large file over and over.
+        if (uploadTries[msg.id]?.let { monotonicMs() < it.notBefore } == true) return
+        if (!transfers.add(tag)) return
+        scope.launch(dispatcher) {
+            try {
+                guarded("upload") { if (upload(msg)) store.outgoing(msg.id)?.let { transmit(it) } }
+            } finally {
+                transfers.remove(tag)
+            }
+        }
+    }
+
+    /** Encrypts the file and puts it on the server. True if the message is now ready to go out. */
+    private suspend fun upload(msg: ChatMessage): Boolean {
+        val peer = msg.peerUserId
+        suspend fun giveUp(reason: String): Boolean {
+            changeAttachment(peer, true, msg.id) { it.copy(transfer = TransferState.FAILED, failure = reason) }
+            fail(msg.id)
+            return false
+        }
+        /** The message stays queued for a later try — or, after [uploadAttempts] failures in a row, is marked as not sent. */
+        suspend fun tryLater(): Boolean {
+            val failed = (uploadTries[msg.id]?.count ?: 0) + 1
+            if (failed >= uploadAttempts) { uploadTries.remove(msg.id); return giveUp(TransferFailure.UPLOAD) }
+            uploadTries[msg.id] = UploadTry(failed, monotonicMs() + uploadBackoffMs(failed))
+            changeAttachment(peer, true, msg.id) { it.copy(transfer = TransferState.NONE) }
+            return false
+        }
+        val att = msg.attachment ?: return false
+        val source = att.localPath?.let { File(it) }
+        if (source == null || !source.isFile) return giveUp(TransferFailure.MISSING)
+        val size = source.length()
+        if (size > maxAttachmentBytes) return giveUp(TransferFailure.TOO_LARGE)
+        changeAttachment(peer, true, msg.id) { it.copy(transfer = TransferState.IN_PROGRESS, failure = null) }
+        tempDir.mkdirs()
+        val sealed = File(tempDir, "up-${UUID.randomUUID()}")
+        try {
+            val key = AttachmentCipher.newKey()
+            val digest = source.inputStream().use { input -> sealed.outputStream().use { out -> AttachmentCipher.encrypt(key, input, size, out) } }
+            // In a group every member fetches the file: the server keeps it until that many have.
+            val readers = if (isGroupChat(peer)) store.deliveries(msg.id).count { it.status != MsgStatus.FAILED }.coerceAtLeast(1) else 1
+            val mediaId = api.uploadMedia(sealed, readers)
+            changeAttachment(peer, true, msg.id) {
+                it.copy(size = size, mediaId = mediaId, key = key.b64(), digest = digest.b64(), transfer = TransferState.DONE, failure = null)
+            }
+            uploadTries.remove(msg.id)
+            return true
+        } catch (e: ApiCallException) {
+            if (e.status == 413) return giveUp(if (e.code == TransferFailure.QUOTA) TransferFailure.QUOTA else TransferFailure.TOO_LARGE)
+            return tryLater()
+        } catch (e: IOException) {
+            // The connection dropped, the server is busy or full, or the file changed under us.
+            return tryLater()
+        } finally {
+            sealed.delete()
+        }
+    }
+
+    /** After a (re)connect: fetch what should have loaded by itself, and un-stick what a killed app left "loading". */
+    private suspend fun resumeDownloads() {
+        for (m in store.incompleteDownloads()) {
+            val att = m.attachment ?: continue
+            if ("down:${m.peerUserId}/${m.id}" in transfers) continue
+            if (autoDownload(att)) startDownload(m.peerUserId, m.id)
+            else if (att.transfer == TransferState.IN_PROGRESS) changeAttachment(m.peerUserId, false, m.id) { it.copy(transfer = TransferState.NONE) }
+        }
+    }
+
+    private fun startDownload(peerUserId: String, messageId: String) {
+        scope.launch(dispatcher) { guarded("download") { fetch(peerUserId, messageId) } }
+    }
+
+    private suspend fun fetch(peerUserId: String, messageId: String) {
+        val tag = "down:$peerUserId/$messageId"
+        if (!transfers.add(tag)) return
+        try {
+            val att = store.message(peerUserId, false, messageId)?.attachment ?: return
+            if (att.transfer == TransferState.DONE && att.localPath?.let { File(it).isFile } == true) return
+            val wire = att.toWire() ?: return
+            changeAttachment(peerUserId, false, messageId) { it.copy(transfer = TransferState.IN_PROGRESS, failure = null) }
+            suspend fun end(state: TransferState, reason: String? = null) =
+                changeAttachment(peerUserId, false, messageId) { it.copy(transfer = state, failure = reason) }
+            tempDir.mkdirs(); mediaDir.mkdirs()
+            val sealed = File(tempDir, "down-${UUID.randomUUID()}")
+            val opened = File(tempDir, "open-${UUID.randomUUID()}")
+            try {
+                api.downloadMedia(wire.mediaId, sealed, AttachmentCipher.encryptedSize(wire.size))
+                opened.outputStream().use { out -> AttachmentCipher.decrypt(wire.key.unb64(), wire.digest.unb64(), wire.size, sealed, out) }
+                // The name on disk is ours alone: nothing the sender wrote ever becomes part of a path.
+                val kept = File(mediaDir, UUID.randomUUID().toString() + extensionFor(wire.mime))
+                if (!opened.renameTo(kept)) { opened.copyTo(kept, overwrite = true) }
+                changeAttachment(peerUserId, false, messageId) { it.copy(localPath = kept.absolutePath, transfer = TransferState.DONE, failure = null) }
+            } catch (e: AttachmentInvalidException) {
+                end(TransferState.FAILED, TransferFailure.INVALID); return
+            } catch (e: MediaRejectedException) {
+                end(TransferState.FAILED, TransferFailure.INVALID); return
+            } catch (e: IllegalArgumentException) {
+                end(TransferState.FAILED, TransferFailure.INVALID); return   // key or digest was not base64 after all
+            } catch (e: ApiCallException) {
+                if (e.status == 404) end(TransferState.FAILED, TransferFailure.EXPIRED) else end(TransferState.NONE)
+                return
+            } catch (e: IOException) {
+                end(TransferState.NONE); return   // offline or out of space: a tap or the next connect tries again
+            } finally {
+                sealed.delete(); opened.delete()
+            }
+            if (deleteAfterDownload) {
+                // The file is safe on this phone, so the server need not keep it. If this fails the server's own clean-up does it later.
+                try { api.deleteMedia(wire.mediaId) } catch (e: IOException) { } catch (e: ApiCallException) { }
+            }
+        } finally {
+            transfers.remove(tag)
+        }
+    }
+
+    /** Caller holds [sendLock]. Starts a session first if there is none. */
+    private suspend fun sendEncrypted(peerUserId: String, content: Content, clientMsgId: String): Boolean {
+        val peer = PeerAddress(peerUserId, PRIMARY_DEVICE)
+        if (!crypto.hasSession(peer)) startSession(peer)
+        val (type, ciphertext) = crypto.encrypt(peer, content)
+        return connection.send(ClientFrame.Send(clientMsgId, peerUserId, PRIMARY_DEVICE, type, ciphertext))
+    }
+
+    private suspend fun startSession(peer: PeerAddress) {
+        val bundle = api.bundle(peer.userId, peer.deviceId)
+        if (crypto.startSession(bundle)) securityCodeChanged(peer.userId)
+    }
+
+    private suspend fun flushReceipts() = sendLock.withLock {
+        if (connection.state.value != ConnState.CONNECTED) return@withLock
+        val now = monotonicMs()
+        receiptsInFlight.entries.removeIf { now - it.value.at >= inFlightTimeoutMs }
+        for (r in store.pendingReceipts()) {
+            if (receiptsInFlight.values.any { it.id == r.id }) continue
+            val clientMsgId = "r:${UUID.randomUUID()}"
+            receiptsInFlight[clientMsgId] = InFlight(r.id, now)
+            var sent = false
+            try {
+                sent = sendEncrypted(r.peerUserId, Content.Receipt(r.kind, r.messageIds, clock()), clientMsgId)
+            } catch (e: ApiCallException) {
+                if (e.status == 404) store.clearReceipt(r.id)
+            } catch (e: IOException) {
+                // tried again by the retry loop
+            } finally {
+                if (!sent) receiptsInFlight.remove(clientMsgId)
+            }
+        }
+    }
+
+    private suspend fun topUpPreKeys() {
+        try {
+            if (api.preKeyCount().oneTime < PREKEY_LOW_WATER) {
+                api.replenish(KeyMaterial.generateReplenishment(signalStore, preKeyIds(PREKEY_BATCH), PREKEY_BATCH))
+            }
+        } catch (e: IOException) {
+            // next connect tries again
+        } catch (e: ApiCallException) {
+            // next connect tries again
+        }
+    }
+
+    private suspend fun fail(messageId: String) {
+        if (store.setOutgoingStatus(messageId, MsgStatus.FAILED)) _events.emit(EngineEvent.StatusChanged(messageId, MsgStatus.FAILED))
+    }
+
+    // ---- incoming ----
+
+    private suspend fun handle(frame: ServerFrame) {
+        // Every new connection first delivers what waited on the server, then says so (QueueEmpty).
+        val conn = connection.generation
+        if (conn != seenConnection) { seenConnection = conn; backlog = true }
+        when (frame) {
+            is ServerFrame.Deliver -> {
+                onDeliver(frame)
+                connection.send(ClientFrame.Ack(frame.serverMsgId))
+                flushReceipts()
+            }
+            is ServerFrame.SendAck -> {
+                receiptsInFlight.remove(frame.clientMsgId)?.let { store.clearReceipt(it.id); return }
+                val f = inFlight.remove(frame.clientMsgId) ?: return
+                if (f.to != null) { if (store.setDelivery(f.id, f.to, MsgStatus.SENT)) settle(f.id) }
+                else if (store.setOutgoingStatus(f.id, MsgStatus.SENT)) _events.emit(EngineEvent.StatusChanged(f.id, MsgStatus.SENT))
+            }
+            is ServerFrame.SendFailed -> {
+                receiptsInFlight.remove(frame.clientMsgId)?.let { store.clearReceipt(it.id); return }
+                val f = inFlight.remove(frame.clientMsgId) ?: return
+                if (f.to != null) deliveryFailed(f.id, f.to) else fail(f.id)
+            }
+            is ServerFrame.Typing -> onTyping(frame.fromUserId, frame.typing)
+            ServerFrame.MembersChanged -> _events.emit(EngineEvent.MembersChanged)
+            ServerFrame.QueueEmpty -> { backlog = false; calls?.onBacklogDone() }
+        }
+    }
+
+    private suspend fun onDeliver(d: ServerFrame.Deliver) {
+        val peerId = d.fromUserId
+        when (val r = crypto.decrypt(PeerAddress(peerId, d.fromDeviceId), d.type, d.ciphertext)) {
+            is Decrypted.Ok -> {
+                if (r.identityChanged) securityCodeChanged(peerId)
+                when (val c = r.content) {
+                    is Content.Text -> if (c.groupId == null) onText(peerId, peerId, c, d.serverTimestamp) else onGroupText(peerId, c, d.serverTimestamp)
+                    is Content.Receipt -> onReceipt(peerId, c)
+                    is Content.Resync -> onResync(peerId)
+                    is Content.GroupUpdate -> onGroupUpdate(peerId, c, d.serverTimestamp)
+                    is Content.Call -> calls?.onSignal(peerId, c, d.serverTimestamp, backlog)
+                }
+            }
+            is Decrypted.Failed -> {
+                if (r.identityChanged) securityCodeChanged(peerId)
+                if (r.reason == "duplicate") return   // a redelivery of something already handled
+                if (r.reason == "unsupported_content") {
+                    // A newer app sent something this one cannot show. The keys are fine, so nothing is renewed; and
+                    // one line a day per person says it, however many such messages come.
+                    val line = ChatMessage("unsupported-$peerId-${d.serverTimestamp / 86_400_000}", peerId, false, "", d.serverTimestamp, d.serverTimestamp,
+                        MsgStatus.RECEIVED_READ, MsgKind.UNSUPPORTED)
+                    if (store.insert(line)) _events.emit(EngineEvent.MessageReceived(line))
+                    return
+                }
+                val placeholder = ChatMessage("undecryptable-${d.serverMsgId}", peerId, false, "", d.serverTimestamp, d.serverTimestamp,
+                    MsgStatus.RECEIVED_READ, MsgKind.UNDECRYPTABLE)
+                if (store.insert(placeholder)) _events.emit(EngineEvent.MessageReceived(placeholder))
+                requestResync(peerId)
+            }
+        }
+    }
+
+    private suspend fun onGroupText(senderId: String, c: Content.Text, serverTimestamp: Long) {
+        val groupId = c.groupId?.takeIf { GROUP_ID.matches(it) } ?: return
+        val chatId = app.familychat.protocol.groupChatId(groupId)
+        val group = groups.group(groupId)
+        // Only members write in a group, and only to members. A group this phone has not heard of yet may be one it
+        // is just being added to: its messages are kept, unannounced, until the group arrives (see onGroupUpdate).
+        // This phone is out of that group (it may even have deleted it): whoever writes to it there is told.
+        if (group != null && !group.has(self.userId)) { sayNotInGroup(senderId, group); return }
+        if (group != null && !group.has(senderId)) {
+            // Not a member as far as this phone knows. Either this phone is behind — the news that they were added is
+            // still on its way, and the message is shown when it comes — or theirs is: then an admin's phone says so.
+            if (early.size >= EARLY_KEPT) early.removeFirst()
+            early.addLast(Early(groupId, senderId, c, serverTimestamp, monotonicMs()))
+            sayNotAMember(senderId, group)
+            return
+        }
+        onText(chatId, senderId, c, serverTimestamp, announce = group != null)
+    }
+
+    private suspend fun onGroupUpdate(senderId: String, raw: Content.GroupUpdate, serverTimestamp: Long) {
+        val u = raw.sanitized() ?: return
+        val me = self.userId
+        val current = groups.group(u.groupId)
+        val announced = u.members.map { GroupMember(it.userId, it.admin, it.since) }
+        val mine = announced.firstOrNull { it.userId == me }   // this person as the change lists them, if it does
+        val fromAnnouncedAdmin = announced.any { it.userId == senderId && it.admin }
+        val next = when {
+            current == null ->
+                // News of a group: believed only from one of its admins, and only if this person is in it.
+                if (u.action == GroupAction.LEFT || !fromAnnouncedAdmin || mine == null) null
+                else Group(u.groupId, u.name, u.description, u.photo, announced, u.revision, senderId, u.sentAt, selfSince = mine.since)
+            u.action == GroupAction.LEFT ->
+                // Anyone may leave, and leaving removes that person and nothing else, whatever the message claims.
+                // It does not count as a change of the group's details: an admin's change that crossed with it
+                // must still win on every phone.
+                // And it counts only for the membership it was sent about: an "I am out" that arrives after the
+                // person was added again must not take them out a second time.
+                if (current.members.none { it.userId == senderId && u.memberSince >= it.since }) null else current.withoutMember(senderId)
+            !current.has(me) ->
+                // This person left or was removed. Only being added again brings them back — not a change that
+                // merely still lists them because its sender had not heard of the leaving; that sender is told.
+                // A repeat of the "added" from an earlier time in the group does not count either.
+                if (u.action == GroupAction.ADDED && me in u.subjects && fromAnnouncedAdmin && mine != null && mine.since > current.selfSince)
+                    current.copy(name = u.name, description = u.description, photo = u.photo, members = announced, revision = u.revision, lastEditor = senderId, selfSince = mine.since)
+                else { if (mine != null) sayNotInGroup(senderId, current); null }
+            else ->
+                if (!current.isAdmin(senderId) || announced.none { it.admin }) null
+                // "You are not in this group", from an admin, with the group as it stands: also believed when this
+                // phone holds another change of the same revision (the one that put this person in, and lost).
+                else if (mine == null && u.revision >= current.revision)
+                    current.copy(name = u.name, description = u.description, photo = u.photo, members = announced, revision = u.revision, lastEditor = senderId)
+                else if (u.revision < current.revision || (u.revision == current.revision && senderId <= current.lastEditor)) null
+                else current.copy(name = u.name, description = u.description, photo = u.photo, members = announced, revision = u.revision, lastEditor = senderId,
+                    selfSince = mine?.since ?: current.selfSince)
+        }
+        // Confirm receipt either way: a repeat of a change already applied lands here too.
+        store.enqueueReceipt(senderId, ReceiptKind.DELIVERED, listOf(u.id))
+        if (next == null) return
+        groups.save(next)
+        if (current == null) store.dropIncomingNotFrom(next.chatId, next.members.map { it.userId }.toSet())   // early messages from non-members
+        else for (gone in current.members.map { it.userId } - next.members.map { it.userId }.toSet()) stopWaitingFor(next.chatId, gone)
+        val shown = if (u.action == GroupAction.LEFT) u.copy(subjects = emptyList(), photo = null) else u.copy(photo = null)
+        val note = ChatMessage(u.id, next.chatId, false, shown.toJson(), u.sentAt, serverTimestamp, MsgStatus.RECEIVED_READ, MsgKind.GROUP_NOTE, senderUserId = senderId)
+        if (store.insert(note)) _events.emit(EngineEvent.MessageReceived(note))
+        _events.emit(EngineEvent.GroupChanged(next.id))
+        showEarly(next)
+    }
+
+    /** [chatId] is the sender for a one-to-one message, or the group's chat. */
+    private suspend fun onText(chatId: String, peerId: String, c: Content.Text, serverTimestamp: Long, announce: Boolean = true) {
+        if (c.id.isEmpty() || c.id.length > MAX_ID_CHARS || c.body.length > MAX_BODY_CHARS) return
+        // Everything about the file was written by the sender: take only what survives the checks.
+        val wire = c.attachment?.sanitized()
+        val attachment = wire?.let {
+            MessageAttachment(it.kind, it.mime, it.fileName, it.size, it.width, it.height, it.durationMs, it.preview, it.mediaId, it.key, it.digest)
+        }
+        // A file that cannot be used, with no words either, leaves nothing to show but "could not be read".
+        val kind = if (c.attachment != null && attachment == null && c.body.isEmpty()) MsgKind.UNDECRYPTABLE else MsgKind.TEXT
+        val msg = ChatMessage(c.id, chatId, false, c.body, c.sentAt, serverTimestamp,
+            if (kind == MsgKind.TEXT) MsgStatus.RECEIVED else MsgStatus.RECEIVED_READ, kind, attachment,
+            senderUserId = peerId.takeIf { chatId != peerId })
+        if (store.insert(msg)) {
+            if (announce) _events.emit(EngineEvent.MessageReceived(msg))
+            if (attachment != null && autoDownload(attachment)) startDownload(chatId, c.id)   // never in the way of the next message
+        }
+        // Confirm delivery even for a duplicate: the first confirmation may be what got lost.
+        store.enqueueReceipt(peerId, ReceiptKind.DELIVERED, listOf(c.id))
+        if (chatId == peerId) onTyping(peerId, false)
+    }
+
+    private suspend fun onReceipt(peerId: String, c: Content.Receipt) {
+        val status = if (c.kind == ReceiptKind.READ) MsgStatus.READ else MsgStatus.DELIVERED
+        for (id in c.messageIds.take(500)) {
+            val m = store.outgoing(id) ?: continue
+            if (isGroupChat(m.peerUserId)) {
+                // Counts only from a member the message went to: there is no delivery for anyone else.
+                if (store.setDelivery(id, peerId, status)) settle(id)
+                continue
+            }
+            if (m.peerUserId != peerId) continue   // a receipt only counts from the person the message went to
+            if (store.setOutgoingStatus(id, status)) _events.emit(EngineEvent.StatusChanged(id, status))
+        }
+    }
+
+    /**
+     * The other side could not read us and has opened a fresh session: send again whatever they have not confirmed.
+     * At most once a minute per person, like asking: otherwise one member could make this phone upload without end.
+     */
+    private suspend fun onResync(peerId: String) {
+        val now = monotonicMs()
+        val last = lastResyncServed[peerId]
+        if (last != null && now - last < RESYNC_MIN_INTERVAL_MS) return
+        lastResyncServed[peerId] = now
+        for (m in store.sentUnconfirmed(peerId)) transmit(m, "${m.id}~${UUID.randomUUID().toString().take(8)}")
+        if (connection.state.value == ConnState.CONNECTED) {
+            for (m in store.sentUnconfirmedTo(peerId)) transmitNow(m, "${copyId(m.id, peerId)}~${UUID.randomUUID().toString().take(8)}", peerId)
+        }
+    }
+
+    /** We could not decrypt: open a fresh session and ask the sender to send again. At most once a minute per person. */
+    private suspend fun requestResync(peerId: String) {
+        val now = clock()
+        val last = lastResync[peerId]
+        if (last != null && now - last < RESYNC_MIN_INTERVAL_MS) return
+        lastResync[peerId] = now
+        sendLock.withLock {
+            try {
+                startSession(PeerAddress(peerId, PRIMARY_DEVICE))
+                sendEncrypted(peerId, Content.Resync(now), "y:${UUID.randomUUID()}")
+            } catch (e: IOException) {
+                lastResync.remove(peerId)
+            } catch (e: ApiCallException) {
+                // the sender is gone; nothing to resync with
+            }
+        }
+    }
+
+    private suspend fun securityCodeChanged(peerId: String) {
+        val now = clock()
+        val notice = ChatMessage("notice-${UUID.randomUUID()}", peerId, false, "", now, now, MsgStatus.RECEIVED_READ, MsgKind.SECURITY_CODE_CHANGED)
+        if (store.insert(notice)) _events.emit(EngineEvent.MessageReceived(notice))
+    }
+
+    private suspend fun onTyping(peerId: String, typing: Boolean) {
+        typingTimers.remove(peerId)?.cancel()
+        _events.emit(EngineEvent.TypingChanged(peerId, typing))
+        if (typing) {
+            typingTimers[peerId] = scope.launch {
+                delay(typingTimeoutMs)
+                typingTimers.remove(peerId)
+                _events.emit(EngineEvent.TypingChanged(peerId, false))
+            }
+        }
+    }
+
+    /** One bad frame or a hiccup must never take the pipeline down. */
+    private suspend fun guarded(what: String, block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // java.util.logging exists on both the JVM and Android (System.getLogger does not exist on Android).
+            java.util.logging.Logger.getLogger("familychat").log(java.util.logging.Level.WARNING, "engine: $what failed", e)
+        }
+    }
+}
+
+/** File endings for the types the app itself opens; anything else is kept without one. */
+internal fun extensionFor(mime: String): String = when (mime) {
+    "image/jpeg" -> ".jpg"
+    "image/png" -> ".png"
+    "image/webp" -> ".webp"
+    "image/gif" -> ".gif"
+    "video/mp4" -> ".mp4"
+    "video/webm" -> ".webm"
+    "video/3gpp" -> ".3gp"
+    "audio/mp4", "audio/m4a", "audio/x-m4a" -> ".m4a"
+    "audio/aac" -> ".aac"
+    "audio/ogg" -> ".ogg"
+    "audio/mpeg" -> ".mp3"
+    "application/pdf" -> ".pdf"
+    else -> ""
+}

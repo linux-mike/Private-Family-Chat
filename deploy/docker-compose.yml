@@ -1,0 +1,160 @@
+# Family Chat. Own project, own networks, own volumes; nothing here touches other containers on the machine.
+# Every name, password and address comes from the file .env next to this one (see README); none is written here.
+name: familychat
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${FC_DB_NAME:?set in .env}
+      POSTGRES_USER: ${FC_DB_USER:?set in .env}
+      POSTGRES_PASSWORD: ${FC_DB_PASSWORD:?set in .env}
+    volumes:
+      - familychat_db:/var/lib/postgresql/data
+    networks: [internal]
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  server:
+    build: .
+    image: familychat-server:latest
+    restart: unless-stopped
+    depends_on:
+      postgres: { condition: service_healthy }
+    environment:
+      FC_DB_URL: jdbc:postgresql://postgres:5432/${FC_DB_NAME:?set in .env}
+      FC_DB_USER: ${FC_DB_USER:?set in .env}
+      FC_DB_PASSWORD: ${FC_DB_PASSWORD:?set in .env}
+      FC_PUBLIC_URL: ${FC_PUBLIC_URL:?set in .env}
+      FC_BIND_HOST: 0.0.0.0
+      FC_PORT: "8080"
+      # Files in transit (already encrypted on the phones). Each is deleted once its recipient has fetched it,
+      # or after 30 days. The limit is per member, for files not yet fetched.
+      FC_MEDIA_DIR: /data/media
+      FC_MEDIA_QUOTA_BYTES: ${FC_MEDIA_QUOTA_BYTES:-2147483648}
+      # Uploads are refused while they would leave less than this much free on the disk (it is shared with the database).
+      FC_MEDIA_RESERVE_BYTES: ${FC_MEDIA_RESERVE_BYTES:-21474836480}
+      # The call relay below: where phones find it, and the secret with which this server signs passes for it.
+      FC_TURN_HOST: ${FC_TURN_HOST:-}
+      FC_TURN_PORT: "3479"
+      FC_TURN_SECRET: ${FC_TURN_SECRET:-}
+    ports:
+      - "127.0.0.1:${FC_HOST_PORT:-3920}:8080"   # loopback only; host nginx terminates TLS
+    volumes:
+      - familychat_media:/data/media
+    networks: [internal]
+    mem_limit: 768m
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080 && printf \"GET /v1/health HTTP/1.0\\r\\n\\r\\n\" >&3 && grep -q ok <&3'"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+      start_period: 20s
+
+  # The call relay (TURN). Calls go from phone to phone; where two phones cannot reach each other (or a member chose
+  # "protect IP address in calls"), their encrypted sound and picture pass through here. It cannot decrypt any of it.
+  # It is the one part of Family Chat reachable from outside without nginx: UDP+TCP 3479 and UDP 31000-31100, on
+  # the public address only. The ports are published by Docker (the host's own firewall lets nothing else in), and
+  # the relay sits in a network of its own: it cannot reach the database or the chat server.
+  # Only members get a pass (from the server, good for a few hours). It refuses to pass anything on to this
+  # machine's private side: loopback, container networks and every other non-public address.
+  relay:
+    image: coturn/coturn:4.19.2
+    restart: unless-stopped
+    networks:
+      relay:
+        ipv4_address: 172.27.79.2
+    ports:
+      - "${FC_TURN_HOST:?set in .env}:3479:3479/udp"
+      - "${FC_TURN_HOST:?set in .env}:3479:3479/tcp"
+      - "${FC_TURN_HOST:?set in .env}:31000-31100:31000-31100/udp"
+    command:
+      - -n
+      - --log-file=stdout
+      - --simple-log
+      - --pidfile=/tmp/turnserver.pid
+      - --listening-ip=172.27.79.2
+      - --relay-ip=172.27.79.2
+      # Phones are told the public address. Two phones that are both relayed meet inside the relay: it knows that
+      # the public address is itself, and is allowed to talk to itself (and to nothing else that is private).
+      - --external-ip=${FC_TURN_HOST:?set in .env}/172.27.79.2
+      - --allowed-peer-ip=172.27.79.2
+      - --listening-port=3479
+      - --min-port=31000
+      - --max-port=31100
+      - --realm=familychat
+      - --fingerprint
+      - --use-auth-secret
+      - --static-auth-secret=${FC_TURN_SECRET:?set in .env}
+      - --stale-nonce=600
+      - --user-quota=12
+      - --total-quota=100
+      # Off by default in this version, so not named here: its control port, DTLS, and the old STUN extras.
+      - --no-tls
+      - --no-tcp-relay
+      - --no-multicast-peers
+      - --no-software-attribute
+      # No IPv6 ranges are named below because the relay has no IPv6 address at all (IPv4-only network). If it
+      # ever gets one, the private IPv6 ranges must be refused here too.
+      - --denied-peer-ip=0.0.0.0-0.255.255.255
+      - --denied-peer-ip=10.0.0.0-10.255.255.255
+      - --denied-peer-ip=100.64.0.0-100.127.255.255
+      - --denied-peer-ip=127.0.0.0-127.255.255.255
+      - --denied-peer-ip=169.254.0.0-169.254.255.255
+      - --denied-peer-ip=172.16.0.0-172.31.255.255
+      - --denied-peer-ip=192.0.0.0-192.0.0.255
+      - --denied-peer-ip=192.0.2.0-192.0.2.255
+      - --denied-peer-ip=192.88.99.0-192.88.99.255
+      - --denied-peer-ip=192.168.0.0-192.168.255.255
+      - --denied-peer-ip=198.18.0.0-198.19.255.255
+      - --denied-peer-ip=198.51.100.0-198.51.100.255
+      - --denied-peer-ip=203.0.113.0-203.0.113.255
+      - --denied-peer-ip=224.0.0.0-255.255.255.255
+      # No rule for IPv6: the relay has no IPv6 side (an "all of IPv6" range here also matched every IPv4 address
+      # and so blocked all calls — deploy/check-relay.sh caught it).
+    mem_limit: 256m
+    read_only: true
+    tmpfs: [/tmp, /var/lib/coturn]
+    cap_drop: [ALL]
+    # The program file is marked as wanting this one right and does not start without it. It is not used: every
+    # port here is above 1024.
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+
+  # The simulated second person ("Echo"). Started only with:  docker compose --profile echo up -d echo
+  echo:
+    image: familychat-server:latest
+    profiles: [echo]
+    restart: unless-stopped
+    depends_on:
+      server: { condition: service_healthy }
+    entrypoint: ["java", "-XX:MaxRAMPercentage=60", "-jar", "/app/peer.jar"]
+    command: ["run", "--state", "/state/echo.peer.json", "--echo"]
+    volumes:
+      - familychat_echo:/state
+    networks: [internal]
+    mem_limit: 384m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+networks:
+  internal:
+  relay:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.27.79.0/29
+
+volumes:
+  familychat_db:
+  familychat_media:
+  familychat_echo:

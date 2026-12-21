@@ -1,0 +1,149 @@
+package app.familychat.android.call
+
+import androidx.compose.runtime.mutableStateOf
+import android.Manifest
+import android.app.KeyguardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import android.view.WindowManager
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.getValue
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import app.familychat.android.FamilyChatApp
+import app.familychat.android.R
+import app.familychat.android.ui.theme.FamilyChatTheme
+import app.familychat.core.call.CallPhase
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+/**
+ * The call screen: ringing, calling, talking. Shows over the lock screen, so a call can be answered without unlocking.
+ * It is also where the microphone and camera are asked for, the first time they are needed.
+ */
+class CallActivity : ComponentActivity() {
+    private val calls get() = (application as FamilyChatApp).container.calls
+    /** What to do once Android has answered about the microphone and camera. */
+    private var afterAsking: ((mic: Boolean, camera: Boolean) -> Unit)? = null
+    /** A call is being started: Android may still be asking for the microphone or camera, so there is no call yet. */
+    private val starting = mutableStateOf(false)
+    private val ask = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        val then = afterAsking; afterAsking = null
+        then?.invoke(has(Manifest.permission.RECORD_AUDIO), has(Manifest.permission.CAMERA))
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(true); setTurnScreenOn(true) }
+        else @Suppress("DEPRECATION") window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        setContent {
+            FamilyChatTheme {
+                val state by calls.state.collectAsStateWithLifecycle()
+                CallScreen(state, calls, starting = starting.value,
+                    onAccept = ::accept,
+                    onCamera = ::camera,
+                    onGone = { finishAndRemoveTask() })   // a finished call leaves no card in Recents that would dial again
+            }
+        }
+        if (startsCall(intent, restored = savedInstanceState != null) || intent?.action == ACTION_ACCEPT && savedInstanceState == null) handle(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handle(intent)
+    }
+
+    private fun handle(intent: Intent?) {
+        when (intent?.action) {
+            ACTION_ACCEPT -> accept()
+            ACTION_CALL -> {
+                val peer = intent.getStringExtra(EXTRA_PEER) ?: return
+                val video = intent.getBooleanExtra(EXTRA_VIDEO, false)
+                intent.action = null   // not again when the screen is rebuilt
+                starting.value = true
+                withPermissions(video) { mic, camera ->
+                    if (!mic) { starting.value = false; Toast.makeText(this, R.string.call_needs_microphone, Toast.LENGTH_LONG).show(); finishIfIdle(); return@withPermissions }
+                    lifecycleScope.launch {
+                        val started = try { calls.call(peer, video && camera) } finally { starting.value = false }
+                        if (!started) { Toast.makeText(this@CallActivity, R.string.call_not_possible, Toast.LENGTH_LONG).show(); finishIfIdle() }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun accept() {
+        val s = calls.state.value ?: return
+        if (s.phase != CallPhase.RINGING_HERE) return
+        withPermissions(s.camera) { mic, camera ->
+            if (!mic) { Toast.makeText(this, R.string.call_needs_microphone, Toast.LENGTH_LONG).show(); return@withPermissions }
+            if (s.camera && !camera) calls.setCamera(false)
+            calls.accept()
+        }
+    }
+
+    /** The camera button. Turning it on may need the permission first. */
+    private fun camera(on: Boolean) {
+        if (!on) { calls.setCamera(false); return }
+        withPermissions(true) { _, camera ->
+            if (!camera) { Toast.makeText(this, R.string.call_needs_camera, Toast.LENGTH_LONG).show(); return@withPermissions }
+            calls.setCamera(true)
+            CallService.start(this)   // so that the running call may use the camera when this screen is not in front
+        }
+    }
+
+    private fun withPermissions(camera: Boolean, then: (mic: Boolean, camera: Boolean) -> Unit) {
+        val missing = buildList {
+            if (!has(Manifest.permission.RECORD_AUDIO)) add(Manifest.permission.RECORD_AUDIO)
+            if (camera && !has(Manifest.permission.CAMERA)) add(Manifest.permission.CAMERA)
+        }
+        if (missing.isEmpty()) { then(true, has(Manifest.permission.CAMERA)); return }
+        // Android asks only on an unlocked phone.
+        val keyguard = getSystemService(KeyguardManager::class.java)
+        if (keyguard?.isKeyguardLocked == true) keyguard.requestDismissKeyguard(this, null)
+        afterAsking = then
+        ask.launch(missing.toTypedArray())
+    }
+
+    private fun has(permission: String) = ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+
+    /** Closes the screen if no call came of it. */
+    private fun finishIfIdle() {
+        lifecycleScope.launch {
+            val s = withTimeoutOrNull(300) { calls.state.first { it != null } }
+            if (s == null) finishAndRemoveTask()
+        }
+    }
+
+    companion object {
+        const val ACTION_ACCEPT = "app.familychat.android.CALL_ACCEPT"
+        const val ACTION_CALL = "app.familychat.android.CALL_START"
+        const val EXTRA_PEER = "peer"
+        const val EXTRA_VIDEO = "video"
+
+        /** Whether opening the screen with [intent] is a request to call someone now. */
+        internal fun startsCall(intent: Intent?, restored: Boolean): Boolean =
+            !restored && intent?.action == ACTION_CALL && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0
+
+        fun intent(context: Context): Intent = Intent(context, CallActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+
+        /** Brings the call screen to the front. */
+        fun show(context: Context) { runCatching { context.startActivity(intent(context)) } }
+
+        /** Calls someone: the screen asks for the microphone (and camera) if need be, then starts the call. */
+        fun call(context: Context, peerUserId: String, video: Boolean) {
+            context.startActivity(intent(context).setAction(ACTION_CALL).putExtra(EXTRA_PEER, peerUserId).putExtra(EXTRA_VIDEO, video))
+        }
+    }
+}

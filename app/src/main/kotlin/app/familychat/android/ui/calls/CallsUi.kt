@@ -1,0 +1,165 @@
+package app.familychat.android.ui.calls
+
+import android.content.Context
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.CallMade
+import androidx.compose.material.icons.automirrored.filled.CallMissed
+import androidx.compose.material.icons.automirrored.filled.CallReceived
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.familychat.android.R
+import app.familychat.android.call.CallActivity
+import app.familychat.android.call.callDuration
+import app.familychat.android.ui.common.Avatar
+import app.familychat.android.ui.common.BackTopBar
+import app.familychat.android.ui.common.container
+import app.familychat.core.call.CallOutcome
+import app.familychat.core.call.CallRecord
+import app.familychat.core.msg.ChatMessage
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+
+private fun missed(r: CallRecord, outgoing: Boolean) = !outgoing && r.outcome == CallOutcome.MISSED
+
+/** "Voice call", "Missed video call". */
+fun callTitle(context: Context, r: CallRecord, outgoing: Boolean): String = context.getString(when {
+    missed(r, outgoing) -> if (r.video) R.string.call_missed_video else R.string.call_missed_voice
+    else -> if (r.video) R.string.call_video else R.string.call_voice
+})
+
+/** What became of it: how long it lasted, or why it did not take place. */
+fun callDetail(context: Context, r: CallRecord, outgoing: Boolean): String = when (r.outcome) {
+    CallOutcome.ANSWERED -> callDuration(r.seconds)
+    CallOutcome.MISSED -> context.getString(R.string.call_detail_missed)
+    CallOutcome.DECLINED -> context.getString(R.string.call_detail_declined)
+    CallOutcome.NO_ANSWER -> context.getString(R.string.call_detail_no_answer)
+    CallOutcome.BUSY -> context.getString(R.string.call_detail_busy)
+    CallOutcome.CANCELLED -> context.getString(R.string.call_detail_cancelled)
+    CallOutcome.FAILED -> context.getString(R.string.call_detail_failed)
+}
+
+/** The line under a chat's name when a call is the last thing in it. */
+fun callPreview(context: Context, m: ChatMessage): String {
+    val r = CallRecord.parse(m.body) ?: return context.getString(R.string.call_voice)
+    val title = (if (r.video) "\uD83C\uDFA5 " else "\uD83D\uDCDE ") + callTitle(context, r, m.outgoing)
+    return if (r.outcome == CallOutcome.ANSWERED) "$title (${callDuration(r.seconds)})" else title
+}
+
+private val timeFmt = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT)
+private val dateFmt = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
+private fun time(ms: Long) = timeFmt.format(Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()))
+
+/** A call in the chat it belongs to. Tapping calls again, the same way. */
+@Composable
+fun CallLine(m: ChatMessage, onCall: (video: Boolean) -> Unit) {
+    val context = LocalContext.current
+    val r = remember(m.body) { CallRecord.parse(m.body) } ?: return
+    val wasMissed = missed(r, m.outgoing)
+    Box(Modifier.fillMaxWidth().padding(vertical = 3.dp), contentAlignment = if (m.outgoing) Alignment.CenterEnd else Alignment.CenterStart) {
+        Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.widthIn(max = 300.dp).clip(RoundedCornerShape(14.dp))
+                .clickable(onClickLabel = stringResource(R.string.call_again), role = Role.Button) { onCall(r.video) }) {
+            Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(40.dp).clip(CircleShape).background(if (wasMissed) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
+                    Icon(if (r.video) Icons.Filled.Videocam else Icons.Filled.Call, null,
+                        tint = if (wasMissed) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(22.dp))
+                }
+                Spacer(Modifier.width(12.dp))
+                Column {
+                    Text(callTitle(context, r, m.outgoing), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
+                    Text(callDetail(context, r, m.outgoing) + " · " + time(m.sentAt), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}
+
+/** Every call made, taken or missed, newest first. */
+@Composable
+fun CallsScreen(onBack: () -> Unit, onOpenChat: (String) -> Unit) {
+    val c = container()
+    val context = LocalContext.current
+    val calls by c.messages.calls().collectAsStateWithLifecycle(initialValue = null)
+    val people by c.contacts.byId().collectAsStateWithLifecycle(initialValue = emptyMap())
+    Scaffold(topBar = { BackTopBar(stringResource(R.string.calls_title), onBack) }) { pad ->
+        val list = calls
+        if (list != null && list.isEmpty()) {
+            Box(Modifier.fillMaxSize().padding(pad).padding(32.dp), contentAlignment = Alignment.Center) {
+                Text(stringResource(R.string.calls_empty), textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            return@Scaffold
+        }
+        LazyColumn(Modifier.fillMaxSize().padding(pad)) {
+            items(list.orEmpty(), key = { "${it.peerUserId}/${it.outgoing}/${it.id}" }) { m ->
+                val r = CallRecord.parse(m.body) ?: return@items
+                val person = people[m.peerUserId]
+                val name = person?.displayName ?: stringResource(R.string.unknown_name)
+                val wasMissed = missed(r, m.outgoing)
+                val day = Instant.ofEpochMilli(m.sentAt).atZone(ZoneId.systemDefault()).toLocalDate()
+                val whenText = when (day) {
+                    LocalDate.now() -> stringResource(R.string.today)
+                    LocalDate.now().minusDays(1) -> stringResource(R.string.yesterday)
+                    else -> dateFmt.format(day)
+                } + ", " + time(m.sentAt)
+                val direction = stringResource(if (wasMissed) R.string.calls_missed else if (m.outgoing) R.string.calls_outgoing else R.string.calls_incoming)
+                Row(Modifier.fillMaxWidth().clickable { onOpenChat(m.peerUserId) }.padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Avatar(m.peerUserId, name, person?.avatarVersion ?: 0)
+                    Column(Modifier.weight(1f)) {
+                        Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium,
+                            color = if (wasMissed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(if (wasMissed) Icons.AutoMirrored.Filled.CallMissed else if (m.outgoing) Icons.AutoMirrored.Filled.CallMade else Icons.AutoMirrored.Filled.CallReceived,
+                                direction, tint = if (wasMissed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(whenText + if (r.outcome == CallOutcome.ANSWERED) " · " + callDuration(r.seconds) else "", maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    if (person != null && !person.removed) IconButton(onClick = { CallActivity.call(context, m.peerUserId, r.video) }) {
+                        Icon(if (r.video) Icons.Filled.Videocam else Icons.Filled.Call, stringResource(if (r.video) R.string.call_video else R.string.call_voice), tint = MaterialTheme.colorScheme.primary)
+                    }
+                }
+            }
+        }
+    }
+}

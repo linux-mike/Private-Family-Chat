@@ -1,0 +1,205 @@
+# WhatsApp parity checklist
+
+The owner's requirement (2026-12-21): Family Chat has **every WhatsApp
+function and behaves the same way**, with these exemptions only:
+
+- **No AI of any kind** (owner). That also rules out: Meta AI chat, AI
+  photo touch-ups, AI call backgrounds, AI chat themes, voice-message
+  transcripts and message translation (both need a speech/language model).
+- **No parent-managed accounts** (owner).
+- **No business features and no payments** (owner): WhatsApp Business,
+  catalogues, business profiles and IDs, paid service messages, payments.
+- **No macOS app, no iPad app, no watch apps** (owner).
+- **No Communities** (owner).
+
+Sources: whatsapp.com feature pages, Wikipedia "WhatsApp" (Features),
+2026 update round-ups, checked 2026-12-21. Where WhatsApp's behaviour is
+not certain, look it up before building — do not guess.
+
+Status: `done` = on the owner's phone · letter = build step below ·
+`n/a` = cannot exist here, reason given.
+
+## Build order
+
+| Step | Content |
+|---|---|
+| A | Hands-free voice recording (slide up to lock, pause, delete, send) |
+| B | Groups |
+| C | Voice and video calls: one-to-one, then group voice and group video calls |
+| D | Message actions, chat list tools, presence and privacy switches |
+| E | Getting the app: download page, in-app update, move to a new phone |
+| F | Status and About |
+| G | Locks, disappearing messages, view once, extra message types |
+| H | Linked devices (web, Windows), channels, broadcast lists |
+| I | Backup (last, by the owner's decision of 2026-12-21) |
+
+Order changed by the owner on 2026-12-21: calls come straight after groups; backup is the last feature.
+The step letters in the tables below still use the earlier lettering for calls (D) and message actions (C);
+backup rows marked E belong to step I.
+
+## Account and profile
+
+| WhatsApp | Here |
+|---|---|
+| Sign up with phone number + SMS code | n/a — invite from the admin instead (no SMS provider, no address-book upload); decided in the design |
+| Name, photo, About line | done (About note with 24 h timer and replies: F) |
+| Usernames | n/a — people are found by name in the closed member list |
+| Two-step verification PIN/password, passkeys, e-mail codes | n/a — there is no number to steal; the account is the key on the phone. Moving phones: E |
+| Two accounts in one app | H |
+| Change number, delete my account, request account info | E (delete account, export my data) |
+| QR code to add a person | done (invite link/QR), member list |
+
+## Chats
+
+| WhatsApp | Here |
+|---|---|
+| Text, emoji, ticks sent/delivered/read, typing | done |
+| "recording audio…" indicator | C |
+| Online / last seen | C |
+| Bold, italic, strikethrough, monospace, code, quote, lists | C |
+| Link previews (made on the sender's phone) | C |
+| Drafts kept per chat, shown in the chat list | C |
+| Swipe to reply, reply privately from a group | C |
+| Reactions (emoji), who reacted | C |
+| Edit within 15 minutes, marked "edited" | C |
+| Delete for me / for everyone (about 2 days), "This message was deleted" | C |
+| Forward (up to 5 chats, "Forwarded" label), copy, select several | C |
+| Star messages, starred list | C |
+| Pin messages in a chat (24 h, 7 d, 30 d), up to 3 | C |
+| Message info: delivered/read times, per person in groups | C |
+| Search in a chat and across all chats, by text/media/links/docs | C |
+| Jump to date, scroll-to-bottom with unread count, unread divider | C |
+| Wallpaper and chat theme, font size, dark mode | dark mode done; rest C |
+| Scheduled messages (2026) | C |
+
+## Chat list
+
+| WhatsApp | Here |
+|---|---|
+| Unread counts, last-message preview with media icons | done |
+| Archive (stays archived), pin up to 3, mark unread | C |
+| Mute 8 hours / 1 week / always | C |
+| Filters: All, Unread, Favourites, Groups, custom lists | C |
+| Delete chat, clear chat (keep or drop starred/media) | delete done; clear C |
+| Block and report, blocked list | C (report goes to the admin) |
+
+## Media and files
+
+| WhatsApp | Here |
+|---|---|
+| Photos, videos, documents, several at once, captions | done |
+| Camera inside the app (photo and video) | photo done; video C |
+| HD / standard quality switch | C (standard is the default to save server space) |
+| Editor before sending: crop, rotate, draw, text, emoji, blur | G |
+| Any file up to 2 GB | 100 MB today; limit is a server setting (E raises it with resumable upload) |
+| Media, links and docs overview per chat | media and docs done; links C |
+| Save to gallery, share, auto-download rules (Wi-Fi/mobile/roaming) | save/share done; rules C |
+| View once photos, videos, voice | G |
+| GIFs and stickers, sticker packs, favourites, own stickers from photos | G (packs shipped inside the app; no outside search service) |
+| Contact cards | C |
+| Location: current, live (15 min / 1 h / 8 h) | G (OpenStreetMap) |
+| Polls (single/multiple choice) | G |
+| Events in chats (date, place, RSVP, reminder) | G |
+
+## Voice messages
+
+| WhatsApp | Here |
+|---|---|
+| Hold to record, release to send, slide left to cancel | done |
+| Slide up to lock (hands-free), pause/resume, delete, send | A |
+| Listen to the draft before sending | A |
+| Waveform, seek, speed 1× / 1.5× / 2× | seek done; waveform and speed C |
+| Played (blue microphone), keeps playing when leaving the chat, earpiece when held to the ear | C |
+| Video notes (round, up to 60 s) | G |
+| Transcripts | excluded (AI) |
+
+## Groups
+
+| WhatsApp | Here |
+|---|---|
+| Create, name, photo, description | B |
+| Add/remove people, make/dismiss admins, leave, delete group | B |
+| Up to 1024 members | B (sized for a family server; limit 256) |
+| Invite link and QR, reset link, approve join requests | B |
+| Permissions: who may edit info, send messages, add members | B |
+| Who may add me to groups (privacy) | C |
+| @mentions, @all, member tags | B |
+| Group media overview, search, mute, per-person read info | B/C |
+| Sender names and colours in bubbles, system notes ("Anna added Ben") | B |
+| Admin deletes anyone's message | C |
+| Recent history for new members (2026) | B |
+| Groups in common with a person | B |
+
+## Calls
+
+| WhatsApp | Here |
+|---|---|
+| One-to-one voice and video, end-to-end encrypted | done (0.4.0) |
+| Ringing on the lock screen, accept/decline/reply with message | ringing, accept, decline done (0.4.0); reply with message C3 |
+| Speaker, mute, camera flip, camera off, switch voice↔video, picture-in-picture | done (0.4.0) except picture-in-picture and choosing a Bluetooth device: C3 |
+| Calls tab with history, missed-call notification | done (0.4.0): the list is behind the phone icon above the chats (tabs come with Status, F) |
+| Group calls up to 32, join a running call, add people | C2: up to 8 people, phone to phone (no media server; see the calls design) |
+| Call links, scheduled calls, silent group calls | C3 |
+| Screen sharing, emoji reactions, raise hand | C3 |
+| Background blur / filters | C3 (plain blur only if it needs no model; else excluded as AI) |
+| Guests without the app | n/a — closed server, members only |
+
+## Status / Updates
+
+| WhatsApp | Here |
+|---|---|
+| Text, photo, video, voice status for 24 hours | F |
+| Who can see it: all contacts / except… / only… | F |
+| Viewers list, replies, likes, mentions, mute a person's status | F |
+| Status in groups (2026) | F |
+
+## Privacy and security
+
+| WhatsApp | Here |
+|---|---|
+| End-to-end encryption, security code, change warning | done |
+| Last seen / online / photo / About / status visibility | C |
+| Read receipts on/off | C |
+| Disappearing messages 24 h / 7 d / 90 d, default timer | G |
+| App lock with fingerprint; chat lock with secret code | G |
+| Hide IP in calls (relay only) | done (0.4.0): Settings → Protect IP address in calls |
+| Encrypted backup with password or 64-digit key | E (to the owner's server or a file; no Google Drive) |
+| Screenshot blocking for view once | G |
+
+## Notifications
+
+| WhatsApp | Here |
+|---|---|
+| Message notifications with reply and mark-as-read | done |
+| Separate tones/vibration for chats, groups, calls; per-chat custom | C |
+| Reaction notifications, high-priority previews | C |
+
+## Storage, transfer, devices
+
+| WhatsApp | Here |
+|---|---|
+| Download page and updates | E (own page and in-app update instead of an app store) |
+| Move chats to a new phone by QR | E |
+| Storage management (largest files, per chat) | E |
+| Export chat | E |
+| Linked devices: web and Windows (up to 4) | H |
+| iPhone | n/a for now — Android phones only (design non-goal) |
+
+## Channels, broadcast
+
+| WhatsApp | Here |
+|---|---|
+| Broadcast lists | H |
+| Channels (one-way posts, follow, reactions) | H (inside the family server; no public directory) |
+| Paid subscriptions, promoted channels, status ads | n/a — no ads, no money |
+
+## Not built
+
+| WhatsApp | Why |
+|---|---|
+| Any AI feature, transcripts, translation | owner's exemption |
+| Parent-managed accounts | owner's exemption |
+| macOS app, iPad app, Wear OS and Apple Watch | owner's exemption |
+| Communities | owner's exemption |
+| Payments, WhatsApp Business (catalogues, business profiles, automated replies) | owner's exemption |
+| Languages: 60 on Android | English first; all text is ready for translation (owner to name languages) |

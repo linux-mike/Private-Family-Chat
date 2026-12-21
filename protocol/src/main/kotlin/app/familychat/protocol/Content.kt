@@ -1,0 +1,222 @@
+package app.familychat.protocol
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+
+@Serializable enum class ReceiptKind { DELIVERED, READ }
+
+@Serializable enum class AttachmentKind { IMAGE, VIDEO, VOICE, FILE }
+
+/**
+ * Where an encrypted file is and how to open it. Travels inside the encrypted message; the server only ever sees [mediaId].
+ * Everything here is written by the sender, so a receiver uses [sanitized] and never the raw value.
+ */
+@Serializable
+data class Attachment(
+    val mediaId: String,
+    /** 64 bytes: AES-256 key, then HMAC-SHA-256 key. */
+    val key: B64,
+    /** SHA-256 of the encrypted file as stored on the server. */
+    val digest: B64,
+    /** Size of the original file in bytes. */
+    val size: Long,
+    val kind: AttachmentKind,
+    val mime: String,
+    val fileName: String? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    val durationMs: Long? = null,
+    /** A very small JPEG shown until the file is loaded. */
+    val preview: B64? = null,
+) {
+    /** A copy that is safe to store and show, or null if the attachment cannot be used at all. */
+    fun sanitized(): Attachment? {
+        if (!MEDIA_ID.matches(mediaId)) return null
+        if (size < 0 || size > MAX_ATTACHMENT_BYTES) return null
+        if (decodedSize(key) != 64 || decodedSize(digest) != 32) return null
+        val cleanMime = mime.trim().lowercase().takeIf { it.length <= MAX_MIME && MIME.matches(it) } ?: "application/octet-stream"
+        val cleanName = fileName
+            ?.filterNot { it == '/' || it == '\\' || it.isISOControl() }?.trim()?.take(MAX_FILE_NAME)
+            ?.takeIf { name -> name.any { it != '.' && it != ' ' } }
+        return copy(
+            mime = cleanMime,
+            fileName = cleanName,
+            width = width?.takeIf { it in 1..MAX_DIMENSION },
+            height = height?.takeIf { it in 1..MAX_DIMENSION },
+            durationMs = durationMs?.takeIf { it in 0..MAX_DURATION_MS },
+            preview = preview?.takeIf { decodedSize(it) in 1..MAX_PREVIEW_BYTES },
+        )
+    }
+
+    private companion object {
+        val MEDIA_ID = Regex("[A-Za-z0-9-]{1,64}")
+        val MIME = Regex("[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+")
+        const val MAX_DIMENSION = 20_000
+        const val MAX_DURATION_MS = 24L * 3600 * 1000
+        /** Decoded length, or -1 if the text is not base64. */
+        fun decodedSize(b: B64): Int = try { b.unb64().size } catch (e: IllegalArgumentException) { -1 }
+    }
+}
+
+/** [since]: the group revision at which this person was (last) added. A leave only counts for that membership. */
+@Serializable data class GroupMemberWire(val userId: String, val admin: Boolean = false, val since: Long = 0)
+
+@Serializable enum class GroupAction { CREATED, RENAMED, DESCRIPTION, PHOTO, ADDED, REMOVED, LEFT, PROMOTED, DEMOTED }
+
+/** OFFER starts a call, RINGING says the other phone rings, MEDIA that the sender's camera went on or off. */
+@Serializable enum class CallSignal { OFFER, RINGING, ANSWER, ICE, MEDIA, HANGUP }
+
+@Serializable enum class HangupReason { ENDED, DECLINED, BUSY, NO_ANSWER, FAILED }
+
+/** One way to reach a phone, as WebRTC describes it. */
+@Serializable data class IceCandidateWire(val mid: String, val index: Int, val sdp: String)
+
+/** A chat is with a person (the chat id is their user id) or a group (the chat id is "g:" and the group's id). */
+fun groupChatId(groupId: String): String = "g:$groupId"
+fun isGroupChat(chatId: String): Boolean = chatId.startsWith("g:")
+fun groupIdOf(chatId: String): String? = if (isGroupChat(chatId)) chatId.substring(2) else null
+
+/** The plaintext that travels inside the end-to-end encryption. The server never sees it. */
+@Serializable
+sealed interface Content {
+    @Serializable @SerialName("text")
+    data class Text(val id: String, val body: String, val sentAt: Long, val attachment: Attachment? = null,
+                    /** Set when the message belongs to a group chat. */
+                    val groupId: String? = null) : Content
+
+    /**
+     * The whole state of a group after a change, and what the change was. Sent to every old and new member.
+     * Written by the sender: a receiver uses [sanitized] and then decides whether the sender was allowed to.
+     */
+    @Serializable @SerialName("group")
+    data class GroupUpdate(
+        /** Id of the line this change shows as in the chat. */
+        val id: String,
+        val groupId: String,
+        /** Counts up with every change. */
+        val revision: Long,
+        val name: String,
+        val description: String = "",
+        /** A small JPEG. */
+        val photo: B64? = null,
+        val members: List<GroupMemberWire>,
+        val action: GroupAction,
+        /** The people the change is about (added, removed, promoted …). */
+        val subjects: List<String> = emptyList(),
+        val sentAt: Long,
+        /** With LEFT: the [GroupMemberWire.since] of the membership the sender is leaving, as the sender knows it. */
+        val memberSince: Long = 0,
+    ) : Content {
+        /** A copy that is safe to store and show, or null if this cannot be a group update at all. */
+        fun sanitized(): GroupUpdate? {
+            if (id.isEmpty() || id.length > 64 || !ID.matches(groupId) || revision < 1) return null
+            val cleanName = name.filterNot { it.isISOControl() }.trim()
+            if (cleanName.isEmpty() || cleanName.length > MAX_GROUP_NAME) return null
+            if (members.isEmpty() || members.size > MAX_GROUP_MEMBERS || subjects.size > MAX_GROUP_MEMBERS) return null
+            if (members.any { !ID.matches(it.userId) }) return null
+            return copy(
+                name = cleanName,
+                description = description.trim().take(MAX_GROUP_DESCRIPTION),
+                photo = photo?.takeIf { p -> (try { p.unb64().size } catch (e: IllegalArgumentException) { -1 }) in 1..MAX_GROUP_PHOTO_BYTES },
+                members = members.distinctBy { it.userId }.map { if (it.since < 0) it.copy(since = 0) else it },
+                memberSince = memberSince.coerceAtLeast(0),
+                subjects = subjects.filter { ID.matches(it) }.distinct(),
+            )
+        }
+
+        private companion object { val ID = Regex("[0-9a-fA-F-]{36}") }
+    }
+
+    @Serializable @SerialName("receipt")
+    data class Receipt(val kind: ReceiptKind, val messageIds: List<String>, val at: Long) : Content
+
+    /**
+     * One step of setting up, changing or ending a call. Calls are made phone to phone; these messages only
+     * arrange them. [sdp] carries the connection's fingerprint, which is why a call is end-to-end encrypted: it
+     * travels inside this (end-to-end encrypted, authenticated) message.
+     * [groupId] and [members] (the people in the call, as the sender knows them) are set for a group call.
+     */
+    @Serializable @SerialName("call")
+    data class Call(
+        val id: String,
+        val callId: String,
+        val signal: CallSignal,
+        val video: Boolean = false,
+        val sdp: String? = null,
+        val candidates: List<IceCandidateWire> = emptyList(),
+        val reason: HangupReason? = null,
+        val sentAt: Long,
+        val groupId: String? = null,
+        val members: List<String> = emptyList(),
+    ) : Content {
+        /** This signal as far as it can be trusted, or null if it says nothing usable. */
+        fun sanitized(): Call? {
+            if (id.isEmpty() || id.length > 64 || !ID.matches(callId)) return null
+            if (groupId != null && !ID.matches(groupId)) return null
+            if (sdp != null && sdp.length > MAX_CALL_SDP) return null
+            val usable = candidates.asSequence().filter { it.sdp.isNotEmpty() && it.sdp.length <= MAX_CALL_CANDIDATE && it.mid.length <= 64 }.take(MAX_CALL_CANDIDATES).toList()
+            when (signal) {
+                CallSignal.OFFER, CallSignal.ANSWER -> if (sdp.isNullOrEmpty()) return null
+                CallSignal.ICE -> if (usable.isEmpty()) return null
+                CallSignal.HANGUP -> if (reason == null) return null
+                CallSignal.RINGING, CallSignal.MEDIA -> Unit
+            }
+            return copy(candidates = usable, members = members.asSequence().filter { ID.matches(it) }.distinct().take(MAX_CALL_PEOPLE).toList())
+        }
+
+        private companion object { val ID = Regex("[0-9a-fA-F-]{36}") }
+    }
+
+    /** "I could not decrypt something you sent; I have started a fresh session — please send again." */
+    @Serializable @SerialName("resync")
+    data class Resync(val at: Long) : Content
+}
+
+private const val PAD_BLOCK = 160
+private const val PAD_MARKER: Byte = 0x80.toByte()
+
+/** JSON, then a 0x80 marker and zero bytes up to a multiple of 160, so length leaks little. */
+fun Content.toPaddedBytes(): ByteArray {
+    val json = WireJson.encodeToString<Content>(this).toByteArray(Charsets.UTF_8)
+    val padded = ByteArray(((json.size + 1 + PAD_BLOCK - 1) / PAD_BLOCK) * PAD_BLOCK)
+    json.copyInto(padded)
+    padded[json.size] = PAD_MARKER
+    return padded
+}
+
+/** Well-formed content of a kind this version does not know: a newer app sent it. */
+class UnsupportedContentException(val type: String) : IllegalArgumentException("unsupported content")
+
+private val KNOWN_CONTENT = setOf("text", "group", "receipt", "resync", "call")
+
+/**
+ * @throws UnsupportedContentException if it is a kind of content this version does not know
+ * @throws IllegalArgumentException if padding or JSON is malformed
+ */
+fun contentFromPaddedBytes(b: ByteArray): Content {
+    var i = b.size - 1
+    while (i >= 0 && b[i] == 0.toByte()) i--
+    require(i >= 0 && b[i] == PAD_MARKER) { "missing padding marker" }
+    val json = String(b, 0, i, Charsets.UTF_8)
+    try {
+        return WireJson.decodeFromString<Content>(json)
+    } catch (e: kotlinx.serialization.SerializationException) {
+        val type = try {
+            ((WireJson.parseToJsonElement(json) as? kotlinx.serialization.json.JsonObject)?.get("t") as? kotlinx.serialization.json.JsonPrimitive)
+                ?.takeIf { it.isString }?.content
+        } catch (_: kotlinx.serialization.SerializationException) { null }
+        if (type != null && type.length <= 40 && type !in KNOWN_CONTENT) throw UnsupportedContentException(type)
+        throw IllegalArgumentException("malformed content", e)
+    }
+}
+
+/** The content as plain JSON, for keeping a group change with its chat line. */
+fun Content.toJson(): String = WireJson.encodeToString<Content>(this)
+
+/** @throws IllegalArgumentException if the text is not a content */
+fun contentFromJson(json: String): Content = try {
+    WireJson.decodeFromString<Content>(json)
+} catch (e: kotlinx.serialization.SerializationException) {
+    throw IllegalArgumentException("malformed content", e)
+}

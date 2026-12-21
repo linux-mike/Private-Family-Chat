@@ -1,0 +1,57 @@
+package app.familychat.protocol
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+
+class CallContentTest {
+    private val call = "33333333-3333-3333-3333-333333333333"
+    private fun signal(signal: CallSignal, sdp: String? = null, reason: HangupReason? = null, candidates: List<IceCandidateWire> = emptyList(), callId: String = call) =
+        Content.Call("m1", callId, signal, video = true, sdp = sdp, candidates = candidates, reason = reason, sentAt = 1000)
+
+    @Test fun `a call signal survives the trip through padding`() {
+        val offer = signal(CallSignal.OFFER, sdp = "v=0\r\n")
+        assertEquals(offer, contentFromPaddedBytes(offer.toPaddedBytes()))
+        val ice = signal(CallSignal.ICE, candidates = listOf(IceCandidateWire("0", 0, "candidate:1 1 udp 1 10.0.0.1 9 typ host")))
+        assertEquals(ice, contentFromPaddedBytes(ice.toPaddedBytes()))
+    }
+
+    @Test fun `an offer or an answer needs a session description and a hang-up a reason`() {
+        assertNull(signal(CallSignal.OFFER).sanitized())
+        assertNull(signal(CallSignal.ANSWER, sdp = "").sanitized())
+        assertNull(signal(CallSignal.HANGUP).sanitized())
+        assertNotNull(signal(CallSignal.HANGUP, reason = HangupReason.BUSY).sanitized())
+        assertNotNull(signal(CallSignal.RINGING).sanitized())
+        assertNotNull(signal(CallSignal.MEDIA).sanitized())
+    }
+
+    @Test fun `oversized or misnamed signals are refused`() {
+        assertNull(signal(CallSignal.RINGING, callId = "not-a-call-id").sanitized())
+        assertNull(signal(CallSignal.OFFER, sdp = "x".repeat(MAX_CALL_SDP + 1)).sanitized())
+        assertNull(signal(CallSignal.ICE).sanitized(), "an ICE signal without candidates says nothing")
+        val many = List(MAX_CALL_CANDIDATES + 5) { IceCandidateWire("0", 0, "candidate:$it") }
+        assertEquals(MAX_CALL_CANDIDATES, assertNotNull(signal(CallSignal.ICE, candidates = many).sanitized()).candidates.size)
+        val huge = listOf(IceCandidateWire("0", 0, "c".repeat(MAX_CALL_CANDIDATE + 1)), IceCandidateWire("0", 0, "candidate:ok"))
+        assertEquals(listOf("candidate:ok"), assertNotNull(signal(CallSignal.ICE, candidates = huge).sanitized()).candidates.map { it.sdp })
+        assertNull(Content.Call("x".repeat(65), call, CallSignal.RINGING, sentAt = 1).sanitized())
+    }
+
+    @Test fun `a group call names its group and at most the allowed number of people`() {
+        val gid = "99999999-9999-9999-9999-999999999999"
+        val people = List(MAX_CALL_PEOPLE + 3) { "%08d-0000-0000-0000-000000000000".format(it) }
+        val s = assertNotNull(signal(CallSignal.RINGING).copy(groupId = gid, members = people + "junk").sanitized())
+        assertEquals(MAX_CALL_PEOPLE, s.members.size)
+        assertNull(signal(CallSignal.RINGING).copy(groupId = "nope").sanitized())
+    }
+
+    @Test fun `a kind this version does not know is told apart from a broken one`() {
+        fun padded(json: String) = json.toByteArray() + byteArrayOf(0x80.toByte()) + ByteArray(160 - json.length - 1)
+        assertEquals("poll", assertFailsWith<UnsupportedContentException> { contentFromPaddedBytes(padded("""{"t":"poll","id":"1"}""")) }.type)
+        val broken = assertFailsWith<IllegalArgumentException> { contentFromPaddedBytes(padded("""{"t":"call","id":1""")) }
+        assert(broken !is UnsupportedContentException)
+        val known = assertFailsWith<IllegalArgumentException> { contentFromPaddedBytes(padded("""{"t":"call","id":"1"}""")) }
+        assert(known !is UnsupportedContentException) { "a call signal with fields missing is broken, not unknown" }
+    }
+}

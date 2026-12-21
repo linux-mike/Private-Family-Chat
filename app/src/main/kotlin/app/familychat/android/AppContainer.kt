@@ -1,0 +1,417 @@
+package app.familychat.android
+
+import app.familychat.android.call.Calls
+import app.familychat.core.call.CallEngine
+import app.familychat.core.call.CallOutcome
+import app.familychat.core.call.CallRecord
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Build
+import app.familychat.android.media.FilePrep
+import app.familychat.android.media.ImagePrep
+import app.familychat.android.media.MediaFiles
+import app.familychat.android.media.decodePreview
+import app.familychat.android.media.MediaTooLargeException
+import app.familychat.android.media.MediaUnreadableException
+import app.familychat.android.media.Prepared
+import app.familychat.android.media.VideoPrep
+import app.familychat.android.media.VoicePlayer
+import app.familychat.android.media.VoiceRecorder
+import app.familychat.protocol.unb64
+import java.io.File
+import kotlinx.coroutines.flow.MutableSharedFlow
+
+import android.app.Application
+import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
+import android.net.Network
+import android.util.LruCache
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import app.familychat.android.data.AccountEntity
+import app.familychat.android.data.AccountStore
+import app.familychat.android.data.AppDb
+import app.familychat.android.data.ContactStore
+import app.familychat.android.data.RoomMessageStore
+import app.familychat.android.data.RoomGroupStore
+import app.familychat.core.msg.Group
+import app.familychat.protocol.isGroupChat
+import app.familychat.android.data.RoomSignalStore
+import app.familychat.android.sync.ConnectionService
+import app.familychat.android.sync.Notifier
+import app.familychat.core.crypto.CryptoEngine
+import app.familychat.core.crypto.PeerAddress
+import app.familychat.core.crypto.SecurityCode
+import app.familychat.core.msg.EngineEvent
+import app.familychat.core.msg.MessageEngine
+import app.familychat.core.msg.MsgKind
+import app.familychat.core.msg.registerAccount
+import app.familychat.core.net.ChatConnection
+import app.familychat.core.net.ConnState
+import app.familychat.core.net.ServerApi
+import app.familychat.core.util.runIn
+import app.familychat.android.ui.common.decodeAvatar
+import app.familychat.protocol.Member
+import app.familychat.protocol.ProfileUpdate
+import app.familychat.protocol.b64
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.signal.libsignal.protocol.SignalProtocolAddress
+
+sealed interface Session {
+    data object Loading : Session
+    data object NoAccount : Session
+    data class Active(val account: AccountEntity) : Session
+    data object Removed : Session
+}
+
+/** Everything that lives as long as the app process: storage, the connection, the message engine. */
+class AppContainer(private val app: Application) {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val session = MutableStateFlow<Session>(Session.Loading)
+    val connState = MutableStateFlow(ConnState.DISCONNECTED)
+    val typing = MutableStateFlow<Set<String>>(emptySet())
+    /** The chat currently on screen, if any: no notification is shown for it. */
+    val openChat = MutableStateFlow<String?>(null)
+    val selfMember = MutableStateFlow<Member?>(null)
+    val ready = CompletableDeferred<Unit>()
+
+    lateinit var db: AppDb; private set
+    lateinit var accounts: AccountStore; private set
+    lateinit var contacts: ContactStore; private set
+    lateinit var messages: RoomMessageStore; private set
+    lateinit var groups: RoomGroupStore; private set
+    val notifier = Notifier(app, this)
+    val api = ServerApi(BuildConfig.SERVER_URL) { if (::accounts.isInitialized) accounts.cachedToken() else null }
+
+    private class Runtime(val engine: MessageEngine, val connection: ChatConnection, val crypto: CryptoEngine,
+                          val signal: RoomSignalStore, val jobs: List<Job>)
+    @Volatile private var runtime: Runtime? = null
+    private val lifecycleLock = Mutex()
+    private val avatarCache = LruCache<String, ImageBitmap>(64)
+
+    // ---- files
+
+    val calls = Calls(app, this)
+    val files = MediaFiles(app)
+    val voiceRecorder = VoiceRecorder(app, files)
+    val voicePlayer = VoicePlayer()
+    /** Per chat: how many picked files are still being made ready (a photo shrunk, a video converted). */
+    val preparing = MutableStateFlow<Map<String, Int>>(emptyMap())
+    /** One-off messages for whichever screen is showing, as string resources. */
+    val notices = MutableSharedFlow<Int>(extraBufferCapacity = 8)
+    /** Pictures for the chat, held by how much memory they take: an eighth of what the app may use. */
+    private val thumbs = object : LruCache<String, Bitmap>((java.lang.Runtime.getRuntime().maxMemory() / 8 / 1024).toInt()) {
+        override fun sizeOf(key: String, value: Bitmap) = value.byteCount / 1024
+    }
+
+    init {
+        scope.launch(Dispatchers.IO) {
+            try {
+                db = AppDb.open(app)
+                accounts = AccountStore(db); contacts = ContactStore(db); messages = RoomMessageStore(db); groups = RoomGroupStore(db)
+                val account = accounts.load()
+                if (account != null) activate(account) else session.value = Session.NoAccount
+            } finally {
+                ready.complete(Unit)
+            }
+        }
+        scope.launch { accounts_flow() }
+        app.getSystemService(ConnectivityManager::class.java)?.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) { runtime?.connection?.retryNow() }
+        })
+    }
+
+    private suspend fun accounts_flow() {
+        ready.await()
+        if (!::accounts.isInitialized) return
+        accounts.flow().collect { a -> if (a != null && session.value is Session.Active) session.value = Session.Active(a) }
+    }
+
+    /**
+     * Generates this phone's keys, registers with the invite and starts the connection. Runs in the app's own scope:
+     * once the server has used up the invite, the account must be saved even if the screen that asked is gone.
+     */
+    suspend fun join(inviteCode: String, displayName: String) = runIn(scope, Dispatchers.IO) {
+        val signal = RoomSignalStore.createPending(db)
+        val resp = registerAccount(api, signal, inviteCode, displayName)
+        val account = AccountEntity(resp.userId, resp.deviceId, resp.authToken, resp.isAdmin, displayName, "",
+            registrationId = signal.localRegistrationId, identityKeyPair = signal.identityKeyPair.serialize())
+        accounts.save(account)
+        activate(account)
+    }
+
+    internal suspend fun activate(account: AccountEntity) = lifecycleLock.withLock {
+        if (runtime != null) return@withLock
+        val self = PeerAddress(account.userId, account.deviceId)
+        val signal = RoomSignalStore(db)
+        val crypto = CryptoEngine(signal, self)
+        val connection = ChatConnection(BuildConfig.SERVER_URL, { accounts.cachedToken() }, scope)
+        val engine = MessageEngine(self, api, connection, crypto, signal, messages, scope, preKeyIds = { n -> accounts.reservePreKeyIds(n) },
+            mediaDir = files.received, tempDir = files.transfer, groups = groups)
+        val jobs = listOf(
+            scope.launch { engine.events.collect { e -> runCatching { onEvent(e) } } },
+            scope.launch {
+                connection.state.collect { s ->
+                    connState.value = s
+                    if (s == ConnState.CONNECTED) refreshMembers()
+                }
+            },
+        )
+        val callEngine = CallEngine(account.userId, engine::sendCallSignal, calls.media, engine::recordCall, scope)
+        engine.calls = callEngine
+        calls.attach(callEngine)
+        runtime = Runtime(engine, connection, crypto, signal, jobs)
+        session.value = Session.Active(account)
+        engine.start()
+        ConnectionService.start(app)
+    }
+
+    private suspend fun onEvent(e: EngineEvent) {
+        when (e) {
+            is EngineEvent.MessageReceived -> {
+                val m = e.message
+                val who = m.senderUserId ?: m.peerUserId
+                if (!isGroupChat(who) && contacts.get(who) == null) refreshMembers()
+                if (m.kind == MsgKind.TEXT && !m.outgoing && openChat.value != m.peerUserId) notifier.show(m.peerUserId)
+                if (m.kind == MsgKind.CALL && !m.outgoing) {
+                    val record = CallRecord.parse(m.body)
+                    if (record?.outcome == CallOutcome.MISSED) calls.notifier.missed(m.peerUserId, record.video)
+                }
+            }
+            is EngineEvent.TypingChanged -> typing.update { if (e.typing) it + e.peerUserId else it - e.peerUserId }
+            EngineEvent.MembersChanged -> refreshMembers()
+            EngineEvent.Unauthorized -> scope.launch { onRemoved() }   // its own coroutine: onRemoved cancels the one we are in
+            is EngineEvent.StatusChanged -> Unit
+            is EngineEvent.AttachmentChanged -> Unit   // the screens observe the database
+            is EngineEvent.GroupChanged -> Unit
+        }
+    }
+
+    /**
+     * The server no longer knows this phone (removed by an admin, or the server was reset). Stops everything and shows why.
+     * What is stored on this phone stays until the owner confirms: a server-side mistake must not erase anyone's chats.
+     * Must not run inside one of the runtime's own jobs: it cancels them.
+     */
+    private suspend fun onRemoved() = lifecycleLock.withLock {
+        val r = runtime ?: return@withLock
+        runtime = null
+        calls.detach()
+        r.engine.stop()
+        r.jobs.forEach { it.cancel() }
+        notifier.cancelAll()
+        ConnectionService.stop(app)
+        connState.value = ConnState.DISCONNECTED
+        typing.value = emptySet(); selfMember.value = null
+        session.value = Session.Removed
+    }
+
+    /** The owner has read the notice: delete what is on this phone and go back to the invite screen. */
+    suspend fun acknowledgeRemoved() = runIn(scope) {
+        lifecycleLock.withLock {
+            if (session.value != Session.Removed) return@withLock
+            withContext(Dispatchers.IO) { accounts.clearEverything(); files.deleteAll() }
+            avatarCache.evictAll(); thumbs.evictAll()
+            session.value = Session.NoAccount
+        }
+    }
+
+    suspend fun refreshMembers() {
+        val account = (session.value as? Session.Active)?.account ?: return
+        try {
+            val all = withContext(Dispatchers.IO) { api.members() }
+            selfMember.value = all.firstOrNull { it.userId == account.userId }
+            contacts.replaceAll(all, account.userId)
+            all.firstOrNull { it.userId == account.userId }?.let { me ->
+                if (me.isAdmin != account.isAdmin) accounts.save(account.copy(isAdmin = me.isAdmin))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // offline: the list refreshes on the next connect
+        }
+    }
+
+    suspend fun sendText(peerUserId: String, body: String) { sendOrRefuse { runtime?.engine?.sendText(peerUserId, body) } }
+    suspend fun retry(messageId: String) { sendOrRefuse { runtime?.engine?.retry(messageId) } }
+    fun setTyping(peerUserId: String, typing: Boolean) { if (!isGroupChat(peerUserId)) runtime?.engine?.setTyping(peerUserId, typing) }
+
+    // ---- groups. Each returns the group as it is now, or null if there is no connection to work with.
+    suspend fun createGroup(name: String, memberIds: List<String>, photo: String?): Group? = runtime?.engine?.createGroup(name, memberIds, photo = photo)
+    suspend fun renameGroup(groupId: String, name: String) = runtime?.engine?.renameGroup(groupId, name)
+    suspend fun describeGroup(groupId: String, description: String) = runtime?.engine?.describeGroup(groupId, description)
+    suspend fun setGroupPhoto(groupId: String, photo: String?) = runtime?.engine?.setGroupPhoto(groupId, photo)
+    suspend fun addGroupMembers(groupId: String, userIds: List<String>) = runtime?.engine?.addMembers(groupId, userIds)
+    suspend fun removeGroupMember(groupId: String, userId: String) = runtime?.engine?.removeMember(groupId, userId)
+    suspend fun setGroupAdmin(groupId: String, userId: String, admin: Boolean) = runtime?.engine?.setAdmin(groupId, userId, admin)
+    suspend fun leaveGroup(groupId: String) = runtime?.engine?.leaveGroup(groupId)
+
+    /** This person's own id, or null while there is no account. */
+    val selfId: String? get() = (session.value as? Session.Active)?.account?.userId
+
+    suspend fun markRead(peerUserId: String) {
+        runtime?.engine?.markRead(peerUserId)
+        notifier.cancel(peerUserId)
+    }
+
+    suspend fun deleteChat(peerUserId: String) = runIn(scope) {   // in the app's scope: the screen asking for it closes at once
+        val kept = messages.localFiles(peerUserId)
+        messages.deleteChat(peerUserId)
+        withContext(Dispatchers.IO) { files.delete(kept) }   // only files in the app's own media folders are ever removed
+        notifier.cancel(peerUserId)
+    }
+
+    enum class Pick { PHOTO, VIDEO, DOCUMENT }
+    private val prepLock = Mutex()
+
+    /**
+     * Makes a picked item ready (shrinks a photo, converts a video, copies a document) and sends it. Runs in the app's
+     * own scope: leaving the chat while a video converts must not lose it. [scratch] is deleted afterwards (a camera shot).
+     */
+    fun sendPicked(peerUserId: String, uri: Uri, kind: Pick, caption: String = "", scratch: File? = null) {
+        // Not lazily: the count goes up at once, and the launches queue on the lock in the order they were picked.
+        preparing.update { it + (peerUserId to (it[peerUserId] ?: 0) + 1) }
+        scope.launch {
+            try {
+                // One at a time: ten photos picked together are sent in order, and never ten decoded in memory at once.
+                prepLock.withLock {
+                    val prepared = when (kind) {
+                        Pick.PHOTO -> withContext(Dispatchers.IO) { ImagePrep.prepare(app, uri, files) }
+                        Pick.VIDEO -> VideoPrep.prepare(app, uri, files)
+                        Pick.DOCUMENT -> withContext(Dispatchers.IO) { FilePrep.prepare(app, uri, files) }
+                    }
+                    sendPrepared(peerUserId, prepared, caption)
+                }
+            } catch (e: MediaTooLargeException) {
+                notices.tryEmit(R.string.media_too_large)
+            } catch (e: MediaUnreadableException) {
+                notices.tryEmit(R.string.media_unreadable)
+            } finally {
+                scratch?.delete()
+                preparing.update { m -> ((m[peerUserId] ?: 1) - 1).let { left -> if (left <= 0) m - peerUserId else m + (peerUserId to left) } }
+            }
+        }
+    }
+
+    suspend fun sendPrepared(peerUserId: String, prepared: Prepared, caption: String = "") {
+        val engine = runtime?.engine
+        if (engine == null) { prepared.file.delete(); return }
+        // Converting a video takes a while: this person may have been removed from the group meanwhile.
+        sendOrRefuse({ prepared.file.delete() }) { engine.sendAttachment(peerUserId, prepared.file, prepared.meta, caption) }
+    }
+
+    /** Fetches a received file. Runs in the app's scope so it finishes even if the chat is closed meanwhile. */
+    fun download(peerUserId: String, messageId: String) {
+        scope.launch { runtime?.engine?.download(peerUserId, messageId) }
+    }
+
+    /**
+     * A picture of the file at [path] no larger than [maxPx] on its long side: the image itself, or a frame of a video.
+     * Null if it cannot be shown. Small sizes are remembered.
+     */
+    suspend fun picture(path: String, video: Boolean, maxPx: Int): ImageBitmap? {
+        val key = "$path@$maxPx"
+        thumbs.get(key)?.let { return it.asImageBitmap() }
+        return withContext(Dispatchers.IO) {
+            try {
+                val bmp = if (video) videoFrame(path, maxPx) else decodeFile(path, maxPx)
+                if (bmp != null && maxPx <= 1024) thumbs.put(key, bmp)
+                bmp?.asImageBitmap()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                null   // unreadable, or too large for memory: show the placeholder instead of crashing
+            }
+        }
+    }
+
+    /** [picture] if it is already in memory, without waiting: lets a list scroll back without a flicker. */
+    fun cachedPicture(path: String, maxPx: Int): ImageBitmap? = thumbs.get("$path@$maxPx")?.asImageBitmap()
+
+    /** The tiny preview that travels with a message, decoded. Null if it is not a small picture. */
+    fun preview(base64: String): ImageBitmap? {
+        val key = "p:$base64"   // the whole text (a few KB at most): a shortened key could be made to collide
+        thumbs.get(key)?.let { return it.asImageBitmap() }
+        return decodePreview(base64)?.also { thumbs.put(key, it) }?.asImageBitmap()
+    }
+
+    private fun decodeFile(path: String, maxPx: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxPx) sample *= 2
+        return BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
+    }
+
+    private fun videoFrame(path: String, maxPx: Int): Bitmap? {
+        val r = MediaMetadataRetriever()
+        return try {
+            r.setDataSource(path)
+            val frame = (if (Build.VERSION.SDK_INT >= 27) r.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, maxPx, maxPx) else r.getFrameAtTime(0))
+                ?: return null
+            val scale = maxPx.toFloat() / maxOf(frame.width, frame.height)
+            if (scale < 1f) Bitmap.createScaledBitmap(frame, (frame.width * scale).toInt().coerceAtLeast(1), (frame.height * scale).toInt().coerceAtLeast(1), true) else frame
+        } finally {
+            runCatching { r.release() }
+        }
+    }
+
+    suspend fun updateProfile(displayName: String, about: String) {
+        withContext(Dispatchers.IO) { api.updateProfile(ProfileUpdate(displayName, about)) }
+        accounts.updateProfile(displayName, about)
+        refreshMembers()
+    }
+
+    suspend fun setAvatar(jpeg: ByteArray) {
+        withContext(Dispatchers.IO) { api.setAvatar(jpeg) }
+        refreshMembers()
+    }
+
+    /** null until the two phones have exchanged a message (the peer's identity key is unknown before that). */
+    suspend fun securityCode(peerUserId: String): SecurityCode? = withContext(Dispatchers.IO) {
+        val r = runtime ?: return@withContext null
+        val key = r.signal.getIdentity(SignalProtocolAddress(peerUserId, 1)) ?: return@withContext null
+        r.crypto.securityCode(peerUserId, key.serialize().b64())
+    }
+
+    suspend fun avatar(userId: String, version: Int): ImageBitmap? {
+        if (version <= 0) return null
+        val key = "$userId:$version"
+        avatarCache.get(key)?.let { return it }
+        return withContext(Dispatchers.IO) {
+            try {
+                val bytes = api.avatar(userId) ?: return@withContext null
+                decodeAvatar(bytes)?.asImageBitmap()?.also { avatarCache.put(key, it) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                null   // includes running out of memory on a hostile image: no photo is better than no app
+            }
+        }
+    }
+}
+
+/**
+ * Runs a send. One the engine refuses — the group is gone, or this person is no longer in it — is not a failure of
+ * the app: [onRefused] cleans up and the answer is false.
+ */
+internal suspend fun sendOrRefuse(onRefused: () -> Unit = {}, send: suspend () -> Unit): Boolean =
+    try {
+        send(); true
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: IllegalStateException) {
+        onRefused(); false
+    }

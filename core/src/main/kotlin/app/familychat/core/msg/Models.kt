@@ -1,0 +1,138 @@
+package app.familychat.core.msg
+
+import app.familychat.protocol.Attachment
+import app.familychat.protocol.AttachmentKind
+import app.familychat.protocol.ReceiptKind
+
+/** Outgoing: PENDING → SENT → DELIVERED → READ, or FAILED. Incoming: RECEIVED → RECEIVED_READ. */
+enum class MsgStatus { PENDING, SENT, DELIVERED, READ, FAILED, RECEIVED, RECEIVED_READ }
+
+/** GROUP_NOTE: a change to a group, shown as a line in its chat; the body is the change as JSON ([app.familychat.protocol.Content.GroupUpdate]). */
+/** [UNSUPPORTED]: something a newer version of the app sent that this one cannot show. */
+/** [CALL]: a call that took place or was missed; the body is a [app.familychat.core.call.CallRecord]. */
+enum class MsgKind { TEXT, UNDECRYPTABLE, SECURITY_CODE_CHANGED, GROUP_NOTE, UNSUPPORTED, CALL }
+
+/** Where a file is on its way between this phone and the server. */
+enum class TransferState { NONE, IN_PROGRESS, DONE, FAILED }
+
+/** Why a transfer ended in [TransferState.FAILED]. */
+object TransferFailure {
+    const val TOO_LARGE = "too_large"
+    const val QUOTA = "quota_exceeded"
+    /** The file to send is no longer on this phone. */
+    const val MISSING = "missing"
+    /** The server no longer has the file (it keeps files for a limited time). */
+    const val EXPIRED = "expired"
+    /** The file from the server failed its integrity check and was discarded. */
+    const val INVALID = "invalid"
+    /** Sending the file failed several times in a row; it is tried again only when the person asks. */
+    const val UPLOAD = "upload_failed"
+}
+
+/** A file belonging to a message, as this phone knows it. */
+data class MessageAttachment(
+    val kind: AttachmentKind,
+    val mime: String,
+    val fileName: String? = null,
+    /** Size of the file itself in bytes. */
+    val size: Long,
+    val width: Int? = null,
+    val height: Int? = null,
+    val durationMs: Long? = null,
+    /** Tiny JPEG, base64. */
+    val preview: String? = null,
+    /** Set once the encrypted file is on the server (outgoing) or as received (incoming). */
+    val mediaId: String? = null,
+    val key: String? = null,
+    val digest: String? = null,
+    /** The readable file on this phone: the original for outgoing, the decrypted download for incoming. */
+    val localPath: String? = null,
+    val transfer: TransferState = TransferState.NONE,
+    val failure: String? = null,
+) {
+    /** The form that travels inside the encrypted message, or null before the upload has finished. */
+    fun toWire(): Attachment? {
+        return Attachment(mediaId ?: return null, key ?: return null, digest ?: return null, size, kind, mime, fileName, width, height, durationMs, preview)
+    }
+}
+
+/** What the sender knows about a file before it is sent. */
+data class OutgoingAttachment(
+    val kind: AttachmentKind,
+    val mime: String,
+    val fileName: String? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    val durationMs: Long? = null,
+    val preview: String? = null,
+)
+
+data class ChatMessage(
+    val id: String,
+    val peerUserId: String,
+    val outgoing: Boolean,
+    val body: String,
+    val sentAt: Long,
+    val serverTimestamp: Long?,
+    val status: MsgStatus,
+    val kind: MsgKind = MsgKind.TEXT,
+    val attachment: MessageAttachment? = null,
+    /** Who wrote it, for incoming messages in a group chat. Null in a one-to-one chat (it is the peer). */
+    val senderUserId: String? = null,
+)
+
+/** [since]: the group revision at which this person was (last) added. */
+data class GroupMember(val userId: String, val admin: Boolean = false, val since: Long = 0)
+
+/** A group as this phone knows it. Its chat id is [chatId]; [peerUserId][ChatMessage.peerUserId] of its messages holds that. */
+data class Group(
+    val id: String,
+    val name: String,
+    val description: String = "",
+    /** A small JPEG, base64. */
+    val photo: String? = null,
+    val members: List<GroupMember>,
+    /** Counts up with every change; the newer state wins. */
+    val revision: Long,
+    /** Who made the latest change. */
+    val lastEditor: String,
+    val createdAt: Long,
+    /** [GroupMember.since] of this phone's own latest membership, kept after leaving or being removed. */
+    val selfSince: Long = 0,
+) {
+    val chatId: String get() = app.familychat.protocol.groupChatId(id)
+    fun has(userId: String): Boolean = members.any { it.userId == userId }
+    fun isAdmin(userId: String): Boolean = members.any { it.userId == userId && it.admin }
+}
+
+/** How far one outgoing group message has got with one member. FAILED: that person is no longer on the server. */
+data class Delivery(val messageId: String, val userId: String, val status: MsgStatus)
+
+/** An incoming message that has just been marked read, and who must be told. */
+data class ReadMark(val senderUserId: String, val id: String)
+
+data class PendingReceipt(val id: String, val peerUserId: String, val kind: ReceiptKind, val messageIds: List<String>)
+
+sealed interface EngineEvent {
+    data class MessageReceived(val message: ChatMessage) : EngineEvent
+    data class StatusChanged(val messageId: String, val status: MsgStatus) : EngineEvent
+    /** The file of a message moved on: upload or download started, finished or failed. */
+    data class AttachmentChanged(val peerUserId: String, val outgoing: Boolean, val messageId: String) : EngineEvent
+    data class TypingChanged(val peerUserId: String, val typing: Boolean) : EngineEvent
+    /** A group was created, changed, or this phone learned of it. */
+    data class GroupChanged(val groupId: String) : EngineEvent
+    data object MembersChanged : EngineEvent
+    data object Unauthorized : EngineEvent
+}
+
+/** Whether an outgoing status may replace another: ticks only ever move forward. */
+internal fun MsgStatus.mayReplace(current: MsgStatus): Boolean = when (this) {
+    MsgStatus.SENT -> current == MsgStatus.PENDING
+    MsgStatus.DELIVERED -> current == MsgStatus.PENDING || current == MsgStatus.SENT
+    MsgStatus.READ -> current == MsgStatus.PENDING || current == MsgStatus.SENT || current == MsgStatus.DELIVERED
+    MsgStatus.FAILED -> current == MsgStatus.PENDING
+    MsgStatus.PENDING -> current == MsgStatus.FAILED
+    else -> false
+}
+
+fun outgoingStatusMayReplace(new: MsgStatus, current: MsgStatus): Boolean = new.mayReplace(current)

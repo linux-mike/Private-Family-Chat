@@ -1,0 +1,295 @@
+package app.familychat.android.ui.chat
+
+import android.Manifest
+import android.content.ActivityNotFoundException
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.systemGestureExclusion
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.familychat.android.AppContainer.Pick
+import app.familychat.android.R
+import app.familychat.android.ui.common.captureTarget
+import app.familychat.android.ui.common.container
+import app.familychat.core.util.formatDuration
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+/**
+ * The bar at the bottom of a chat: attach a file, write, and send — or, while nothing is written, hold the
+ * microphone to record a voice message. [takeCaption] hands over what is written (and clears it) to go with a file.
+ */
+@Composable
+fun Composer(peerUserId: String, draft: String, onDraftChange: (String) -> Unit, onSend: () -> Unit, takeCaption: () -> String) {
+    val c = container()
+    val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    val preparing by c.preparing.collectAsStateWithLifecycle()
+    val caption by rememberUpdatedState(takeCaption)
+    var attachMenu by remember { mutableStateOf(false) }
+    var recording by remember { mutableStateOf(false) }
+    var cancelArmed by remember { mutableStateOf(false) }
+    var locked by remember { mutableStateOf(false) }       // recording goes on without a finger on the button
+    var paused by remember { mutableStateOf(false) }
+    var heard by remember { mutableStateOf<String?>(null) } // the paused recording so far, to listen to
+    val playing by c.voicePlayer.now.collectAsStateWithLifecycle()
+    val ui = rememberCoroutineScope()
+    var elapsed by remember { mutableLongStateOf(0L) }
+    var capturePath by rememberSaveable { mutableStateOf<String?>(null) }
+
+    fun toast(text: Int) = Toast.makeText(context, text, Toast.LENGTH_LONG).show()
+    fun sendAll(uris: List<Uri>, kindOf: (Uri) -> Pick) {
+        if (uris.isEmpty()) return
+        val text = caption()
+        uris.forEachIndexed { i, uri -> c.sendPicked(peerUserId, uri, kindOf(uri), if (i == 0) text else "") }
+    }
+
+    val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { uris ->
+        sendAll(uris) { if (context.contentResolver.getType(it)?.startsWith("video/") == true) Pick.VIDEO else Pick.PHOTO }
+    }
+    val documents = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> sendAll(uris) { Pick.DOCUMENT } }
+    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { taken ->
+        val file = capturePath?.let(::File)
+        capturePath = null
+        if (file != null) {
+            if (taken && file.length() > 0) c.sendPicked(peerUserId, Uri.fromFile(file), Pick.PHOTO, caption(), scratch = file) else file.delete()
+        }
+    }
+    fun openCamera() {
+        val file = c.files.newScratch(".jpg")
+        capturePath = file.path
+        try { camera.launch(captureTarget(context, file)) }
+        catch (e: ActivityNotFoundException) { capturePath = null; file.delete(); toast(R.string.camera_unavailable) }
+        catch (e: SecurityException) { capturePath = null; file.delete(); toast(R.string.camera_unavailable) }
+    }
+    // The app asks for the camera itself (for video calls); Android then lets it open the camera app only with that permission.
+    val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) openCamera() else toast(R.string.call_needs_camera)
+    }
+    val microphone = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        toast(if (granted) R.string.voice_hold_hint else R.string.mic_permission_denied)
+    }
+    /** Starts recording; false (with the reason shown) if it could not start. */
+    fun begin(): Boolean {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            microphone.launch(Manifest.permission.RECORD_AUDIO)
+            return false
+        }
+        c.voicePlayer.stop()
+        val started = c.voiceRecorder.start()
+        if (started) { recording = true; locked = false; paused = false; cancelArmed = false; heard = null; elapsed = 0; haptics.performHapticFeedback(HapticFeedbackType.LongPress) }
+        else toast(R.string.mic_unavailable)
+        return started
+    }
+
+    /** Ends the recording: sends it, or throws it away. */
+    fun finish(send: Boolean) {
+        c.voicePlayer.stop()
+        recording = false; locked = false; paused = false; cancelArmed = false; heard = null
+        // In the app's own scope: the note is sent even if the chat is closed the moment the finger lifts.
+        c.scope.launch {
+            if (!send) { c.voiceRecorder.cancel(); return@launch }
+            val note = withContext(Dispatchers.IO) { c.voiceRecorder.stop() }
+            if (note != null) c.sendPrepared(peerUserId, note)
+            else withContext(Dispatchers.Main) { toast(R.string.voice_too_short) }
+        }
+    }
+
+
+    LaunchedEffect(recording) { while (recording) { elapsed = c.voiceRecorder.elapsedMs; delay(200) } }
+    // Leaving the chat, or the app going to the background, ends a recording without sending it.
+    LifecycleResumeEffect(peerUserId) { onPauseOrDispose {
+        if (c.voiceRecorder.isRecording) { c.voicePlayer.stop(); c.voiceRecorder.cancel(); recording = false; locked = false; paused = false; heard = null }
+    } }
+    DisposableEffect(peerUserId) { onDispose { c.voiceRecorder.cancel() } }
+
+    Column(Modifier.fillMaxWidth()) {
+        val busy = preparing[peerUserId] ?: 0
+        if (busy > 0) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                Text(pluralStringResource(R.plurals.preparing_media, busy, busy), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 4.dp))
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.Bottom) {
+            Box {
+                if (recording && locked) {
+                    IconButton(onClick = { finish(false) }, modifier = Modifier.size(52.dp)) {
+                        Icon(Icons.Filled.Delete, stringResource(R.string.recording_delete), tint = MaterialTheme.colorScheme.error)
+                    }
+                } else IconButton(onClick = { attachMenu = true }, enabled = !recording, modifier = Modifier.size(52.dp)) {
+                    Icon(Icons.Filled.AttachFile, stringResource(R.string.attach))
+                }
+                DropdownMenu(attachMenu, { attachMenu = false }) {
+                    DropdownMenuItem({ Text(stringResource(R.string.attach_gallery)) }, leadingIcon = { Icon(Icons.Filled.PhotoLibrary, null) }, onClick = {
+                        attachMenu = false
+                        gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                    })
+                    DropdownMenuItem({ Text(stringResource(R.string.attach_camera)) }, leadingIcon = { Icon(Icons.Filled.PhotoCamera, null) }, onClick = {
+                        attachMenu = false
+                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) openCamera()
+                        else cameraPermission.launch(Manifest.permission.CAMERA)
+                    })
+                    DropdownMenuItem({ Text(stringResource(R.string.attach_document)) }, leadingIcon = { Icon(Icons.Filled.Description, null) }, onClick = {
+                        attachMenu = false
+                        try { documents.launch(arrayOf("*/*")) } catch (e: ActivityNotFoundException) { toast(R.string.no_app_to_open) }
+                    })
+                }
+            }
+            Box(Modifier.weight(1f)) {
+                if (recording) {
+                    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.surfaceVariant).padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(10.dp).clip(CircleShape).background(if (paused) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.error))
+                        Spacer(Modifier.width(8.dp))
+                        Text(formatDuration(elapsed), style = MaterialTheme.typography.titleMedium)
+                        Spacer(Modifier.width(12.dp))
+                        if (!locked) {
+                            Text(stringResource(if (cancelArmed) R.string.recording_release_cancel else R.string.recording_slide_cancel),
+                                color = if (cancelArmed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+                        } else {
+                            Spacer(Modifier.weight(1f))
+                            val draftFile = heard
+                            if (paused && draftFile != null) {
+                                val isPlaying = playing?.path == draftFile && playing?.playing == true
+                                IconButton(onClick = { c.voicePlayer.toggle(draftFile) }) {
+                                    Icon(if (isPlaying) Icons.Filled.Stop else Icons.Filled.PlayArrow, stringResource(if (isPlaying) R.string.recording_stop_listening else R.string.recording_listen))
+                                }
+                            }
+                            if (paused) {
+                                IconButton(onClick = {
+                                    c.voicePlayer.stop()
+                                    if (c.voiceRecorder.resume()) { paused = false; heard = null } else toast(R.string.mic_unavailable)
+                                }) { Icon(Icons.Filled.Mic, stringResource(R.string.recording_resume), tint = MaterialTheme.colorScheme.error) }
+                            } else {
+                                IconButton(onClick = {
+                                    paused = true   // at once, so the clock stops for the eye; joining the parts takes a moment
+                                    ui.launch { heard = withContext(Dispatchers.IO) { c.voiceRecorder.pause() }?.path }
+                                }) { Icon(Icons.Filled.Pause, stringResource(R.string.recording_pause)) }
+                            }
+                        }
+                    }
+                } else {
+                    OutlinedTextField(draft, onDraftChange, Modifier.fillMaxWidth(), placeholder = { Text(stringResource(R.string.message_hint)) }, maxLines = 6,
+                        shape = RoundedCornerShape(24.dp), keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences))
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            if (recording && locked) {
+                FilledIconButton(onClick = { finish(true) }, modifier = Modifier.size(52.dp),
+                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.secondary, contentColor = MaterialTheme.colorScheme.onSecondary),
+                ) { Icon(Icons.AutoMirrored.Filled.Send, stringResource(R.string.recording_send)) }
+            } else if (draft.isNotBlank() && !recording) {
+                FilledIconButton(onClick = onSend, modifier = Modifier.size(52.dp),
+                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.secondary, contentColor = MaterialTheme.colorScheme.onSecondary),
+                ) { Icon(Icons.AutoMirrored.Filled.Send, stringResource(R.string.send)) }
+            } else {
+                val label = stringResource(R.string.record_voice)
+                Box(contentAlignment = Alignment.Center) {
+                    if (recording) {
+                        // The lock to slide up to. It takes no room of its own, so the bar keeps its height.
+                        Column(
+                            Modifier.align(Alignment.TopCenter)
+                                .layout { measurable, _ ->
+                                    val hint = measurable.measure(Constraints())
+                                    layout(0, 0) { hint.place(-hint.width / 2, -hint.height - 12.dp.roundToPx()) }
+                                }
+                                .clip(RoundedCornerShape(22.dp)).background(MaterialTheme.colorScheme.surfaceVariant).padding(horizontal = 10.dp, vertical = 10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Icon(Icons.Filled.Lock, stringResource(R.string.recording_lock_hint), Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Icon(Icons.Filled.KeyboardArrowUp, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    Box(
+                        Modifier.size(if (recording) 64.dp else 52.dp).clip(CircleShape)
+                            .background(if (cancelArmed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondary)
+                            // With a screen reader, or a switch instead of a finger: one press starts a locked recording.
+                            .semantics { contentDescription = label; role = Role.Button; onClick(label) { if (begin()) locked = true; true } }
+                            // The button sits at the screen's edge and "slide left" starts there: keep the system's
+                            // back-swipe from taking the touch.
+                            .systemGestureExclusion()
+                            .holdToRecord(peerUserId,
+                                onPress = { begin() },
+                                onArmed = { cancelArmed = it },
+                                onLock = { locked = true; cancelArmed = false; haptics.performHapticFeedback(HapticFeedbackType.LongPress) },
+                                onEnd = { send -> finish(send) }),
+                        contentAlignment = Alignment.Center,
+                    ) { Icon(Icons.Filled.Mic, null, tint = if (cancelArmed) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onSecondary) }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,208 @@
+package app.familychat.e2e
+
+import app.familychat.core.crypto.CryptoEngine
+import app.familychat.core.crypto.InMemorySignalStore
+import app.familychat.core.crypto.KeyMaterial
+import app.familychat.core.crypto.PeerAddress
+import app.familychat.core.msg.EngineEvent
+import app.familychat.core.msg.InMemoryMessageStore
+import app.familychat.core.msg.MessageEngine
+import app.familychat.core.msg.registerAccount
+import app.familychat.core.net.ChatConnection
+import app.familychat.core.net.ServerApi
+import app.familychat.protocol.InviteKind
+import app.familychat.protocol.RegisterResponse
+import app.familychat.server.Config
+import app.familychat.server.Db
+import app.familychat.server.Deps
+import app.familychat.server.Migrations
+import app.familychat.server.familyChat
+import io.ktor.server.engine.embeddedServer
+import io.ktor.server.netty.Netty
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import org.testcontainers.containers.PostgreSQLContainer
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
+
+object Pg {
+    val container = PostgreSQLContainer("postgres:17-alpine").apply { start() }
+}
+
+fun tempDir(name: String): java.io.File = java.nio.file.Files.createTempDirectory("fc-$name").toFile()
+
+class TestServer(mediaQuotaBytes: Long = 50_000_000) : AutoCloseable {
+    val config = Config(dbUrl = Pg.container.jdbcUrl, dbUser = Pg.container.username, dbPassword = Pg.container.password,
+        mediaDir = tempDir("server-media").path, mediaQuotaBytes = mediaQuotaBytes)
+    /** Makes every upload fail with a server error (its folder becomes unusable), until [repairMedia]. */
+    fun breakMedia() { java.io.File(config.mediaDir).deleteRecursively(); java.io.File(config.mediaDir).writeText("not a folder") }
+    fun repairMedia() { java.io.File(config.mediaDir).delete(); java.io.File(config.mediaDir).mkdirs() }
+    /** The encrypted files the server holds right now. */
+    fun storedMedia(): List<java.io.File> = java.io.File(config.mediaDir).walkTopDown().filter { it.isFile }.toList()
+    val db = Db(config).also { d ->
+        d.tx { c -> c.createStatement().use { it.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;") } }
+        Migrations.run(d)
+    }
+    val deps = Deps(db, config, registerLimitPerHour = 100_000)
+    private val engine = embeddedServer(Netty, port = 0, host = "127.0.0.1") { familyChat(deps) }.start(wait = false)
+    val url: String = runBlocking { "http://127.0.0.1:${engine.engine.resolvedConnectors().first().port}" }
+
+    private val clients = CopyOnWriteArrayList<TestClient>()
+
+    suspend fun client(name: String, kind: InviteKind = InviteKind.MEMBER, typingTimeoutMs: Long = 6000,
+                       retryIntervalMs: Long = 30_000, inFlightTimeoutMs: Long = 20_000,
+                       maxAttachmentBytes: Long = app.familychat.protocol.MAX_ATTACHMENT_BYTES, deleteAfterDownload: Boolean = true,
+                       uploadAttempts: Int = 4, uploadBackoffMs: (Int) -> Long = { 30_000L shl (it - 1) }): TestClient {
+        val code = deps.invites.create(kind, null).code
+        return TestClient.register(url, code, name, typingTimeoutMs, retryIntervalMs, inFlightTimeoutMs, maxAttachmentBytes, deleteAfterDownload, uploadAttempts, uploadBackoffMs)
+            .also { clients += it; it.start() }
+    }
+
+    override fun close() {
+        clients.forEach { it.close() }
+        engine.stop(100, 500)
+        db.close()
+    }
+}
+
+/** The in-memory store, noting which threads touch it. */
+class RecordingStore(private val inner: InMemoryMessageStore = InMemoryMessageStore()) : app.familychat.core.msg.MessageStore {
+    val threads: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    private fun note() { threads += Thread.currentThread().name }
+    suspend fun chat(peerUserId: String) = inner.chat(peerUserId)
+    override suspend fun insert(m: app.familychat.core.msg.ChatMessage): Boolean { note(); return inner.insert(m) }
+    override suspend fun outgoing(id: String) = inner.outgoing(id).also { note() }
+    override suspend fun setOutgoingStatus(id: String, status: app.familychat.core.msg.MsgStatus): Boolean { note(); return inner.setOutgoingStatus(id, status) }
+    override suspend fun message(peerUserId: String, outgoing: Boolean, id: String) = inner.message(peerUserId, outgoing, id).also { note() }
+    override suspend fun updateAttachment(peerUserId: String, outgoing: Boolean, id: String, change: (app.familychat.core.msg.MessageAttachment) -> app.familychat.core.msg.MessageAttachment): Boolean { note(); return inner.updateAttachment(peerUserId, outgoing, id, change) }
+    override suspend fun incompleteDownloads() = inner.incompleteDownloads().also { note() }
+    override suspend fun pendingOutgoing() = inner.pendingOutgoing().also { note() }
+    override suspend fun sentUnconfirmed(peerUserId: String, limit: Int) = inner.sentUnconfirmed(peerUserId, limit).also { note() }
+    override suspend fun markIncomingRead(peerUserId: String): List<app.familychat.core.msg.ReadMark> { note(); return inner.markIncomingRead(peerUserId) }
+    override suspend fun addDeliveries(messageId: String, userIds: List<String>) { note(); inner.addDeliveries(messageId, userIds) }
+    override suspend fun deliveries(messageId: String) = inner.deliveries(messageId).also { note() }
+    override suspend fun setDelivery(messageId: String, userId: String, status: app.familychat.core.msg.MsgStatus): Boolean { note(); return inner.setDelivery(messageId, userId, status) }
+    override suspend fun sentUnconfirmedTo(userId: String, limit: Int) = inner.sentUnconfirmedTo(userId, limit).also { note() }
+    override suspend fun dropOpenDeliveries(peerUserId: String, userId: String, except: String?): List<String> { note(); return inner.dropOpenDeliveries(peerUserId, userId, except) }
+    override suspend fun dropIncomingNotFrom(peerUserId: String, senders: Set<String>) { note(); inner.dropIncomingNotFrom(peerUserId, senders) }
+    override suspend fun enqueueReceipt(peerUserId: String, kind: app.familychat.protocol.ReceiptKind, messageIds: List<String>) { note(); inner.enqueueReceipt(peerUserId, kind, messageIds) }
+    override suspend fun pendingReceipts() = inner.pendingReceipts().also { note() }
+    override suspend fun clearReceipt(id: String) { note(); inner.clearReceipt(id) }
+}
+
+class TestClient(
+    val url: String,
+    val account: RegisterResponse,
+    val signal: InMemorySignalStore,
+    val store: RecordingStore = RecordingStore(),
+    typingTimeoutMs: Long = 6000,
+    retryIntervalMs: Long = 30_000,
+    inFlightTimeoutMs: Long = 20_000,
+    maxAttachmentBytes: Long = app.familychat.protocol.MAX_ATTACHMENT_BYTES,
+    deleteAfterDownload: Boolean = true,
+    uploadAttempts: Int = 4,
+    uploadBackoffMs: (Int) -> Long = { 30_000L shl (it - 1) },
+) : AutoCloseable {
+    val mediaDir = tempDir("media")
+    val tempDir = tempDir("tmp")
+    /** Files the client would hand to the engine for sending live here. */
+    val outbox = tempDir("outbox")
+    val userId get() = account.userId
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val api = ServerApi(url) { account.authToken }
+    val connection = ChatConnection(url, { account.authToken }, scope)
+    val self = PeerAddress(account.userId, account.deviceId)
+    val crypto = CryptoEngine(signal, self)
+    val groups = app.familychat.core.msg.InMemoryGroupStore()
+    private val nextPreKeyId = AtomicInteger(102)
+    val engine = MessageEngine(self, api, connection, crypto, signal, store, scope,
+        preKeyIds = { count -> nextPreKeyId.getAndAdd(count) }, typingTimeoutMs = typingTimeoutMs,
+        retryIntervalMs = retryIntervalMs, inFlightTimeoutMs = inFlightTimeoutMs,
+        mediaDir = mediaDir, tempDir = tempDir, maxAttachmentBytes = maxAttachmentBytes, deleteAfterDownload = deleteAfterDownload,
+        uploadAttempts = uploadAttempts, uploadBackoffMs = uploadBackoffMs, groups = groups)
+    val events = CopyOnWriteArrayList<EngineEvent>()
+    val media = FakeCallMedia()
+    val calls = app.familychat.core.call.CallEngine(account.userId, engine::sendCallSignal, media, engine::recordCall, scope)
+    /** Every state the call logic went through, in order. */
+    val callStates = CopyOnWriteArrayList<app.familychat.core.call.CallState>()
+
+    fun start() {
+        scope.launch { engine.events.collect { events += it } }
+        scope.launch { calls.state.collect { if (it != null) callStates += it } }
+        engine.calls = calls
+        calls.start()
+        engine.start()
+    }
+
+    /** Sends [content] to [to] past the engine: what a tampered app could do. */
+    suspend fun forge(to: TestClient, content: app.familychat.protocol.Content) {
+        val peer = PeerAddress(to.userId, 1)
+        if (!crypto.hasSession(peer)) crypto.startSession(api.bundle(to.userId, 1))
+        val (type, ciphertext) = crypto.encrypt(peer, content)
+        connection.send(app.familychat.protocol.ClientFrame.Send("x:${java.util.UUID.randomUUID()}", to.userId, 1, type, ciphertext))
+    }
+
+    suspend fun texts(peer: TestClient): List<String> = store.chat(peer.userId).filter { !it.outgoing && it.kind == app.familychat.core.msg.MsgKind.TEXT }.map { it.body }
+
+    override fun close() { engine.stop(); scope.cancel() }
+
+    companion object {
+        suspend fun register(url: String, code: String, name: String, typingTimeoutMs: Long = 6000,
+                             retryIntervalMs: Long = 30_000, inFlightTimeoutMs: Long = 20_000,
+                             maxAttachmentBytes: Long = app.familychat.protocol.MAX_ATTACHMENT_BYTES, deleteAfterDownload: Boolean = true,
+                             uploadAttempts: Int = 4, uploadBackoffMs: (Int) -> Long = { 30_000L shl (it - 1) }): TestClient {
+            val signal = InMemorySignalStore.create()
+            val account = registerAccount(ServerApi(url) { null }, signal, code, name)
+            return TestClient(url, account, signal, typingTimeoutMs = typingTimeoutMs, retryIntervalMs = retryIntervalMs, inFlightTimeoutMs = inFlightTimeoutMs,
+                maxAttachmentBytes = maxAttachmentBytes, deleteAfterDownload = deleteAfterDownload, uploadAttempts = uploadAttempts, uploadBackoffMs = uploadBackoffMs)
+        }
+    }
+}
+
+/** Polls until [check] stops throwing, or fails with its last error after [timeoutMs]. */
+suspend fun eventually(timeoutMs: Long = 8000, check: suspend () -> Unit) {
+    val deadline = System.currentTimeMillis() + timeoutMs
+    while (true) {
+        try { check(); return } catch (e: AssertionError) {
+            if (System.currentTimeMillis() > deadline) throw e
+            delay(25)
+        }
+    }
+}
+
+/** Stands in for WebRTC: remembers what the call logic asked of it and reports what a test tells it to. */
+class FakeCallMedia : app.familychat.core.call.CallMedia {
+    private val _events = kotlinx.coroutines.flow.MutableSharedFlow<app.familychat.core.call.MediaEvent>(extraBufferCapacity = 64)
+    override val events: kotlinx.coroutines.flow.SharedFlow<app.familychat.core.call.MediaEvent> = _events
+    val log = CopyOnWriteArrayList<String>()
+    /** Whether a connection "comes up" by itself once both descriptions are exchanged. */
+    @Volatile var connects = true
+    /** How long opening the microphone and describing the call takes. */
+    @Volatile var offerDelayMs = 0L
+    private fun mine(who: String) = listOf(app.familychat.protocol.IceCandidateWire("0", 0, "candidate:$who"))
+    override suspend fun createOffer(callId: String, peerUserId: String, video: Boolean): String {
+        kotlinx.coroutines.delay(offerDelayMs)
+        log += "offer"
+        _events.emit(app.familychat.core.call.MediaEvent.LocalCandidates(callId, peerUserId, mine("caller")))
+        return "offer-sdp"
+    }
+    override suspend fun acceptOffer(callId: String, peerUserId: String, sdp: String, video: Boolean): String {
+        log += "accept:$sdp"
+        _events.emit(app.familychat.core.call.MediaEvent.LocalCandidates(callId, peerUserId, mine("callee")))
+        if (connects) _events.emit(app.familychat.core.call.MediaEvent.Connected(callId, peerUserId))
+        return "answer-sdp"
+    }
+    override suspend fun acceptAnswer(callId: String, peerUserId: String, sdp: String) {
+        log += "answer:$sdp"
+        if (connects) _events.emit(app.familychat.core.call.MediaEvent.Connected(callId, peerUserId))
+    }
+    override fun addCandidates(callId: String, peerUserId: String, candidates: List<app.familychat.protocol.IceCandidateWire>) { log += "ice:" + candidates.joinToString(",") { it.sdp } }
+    override fun setCamera(callId: String, on: Boolean) { log += "camera:$on" }
+    override fun close(callId: String) { log += "close" }
+    fun fail(callId: String, peerUserId: String) = _events.tryEmit(app.familychat.core.call.MediaEvent.Failed(callId, peerUserId))
+}

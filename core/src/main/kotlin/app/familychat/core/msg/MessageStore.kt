@@ -1,0 +1,142 @@
+package app.familychat.core.msg
+
+import app.familychat.protocol.ReceiptKind
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.UUID
+
+/** Where messages live. Implemented in memory (tests, command-line peer) and with Room (the app). */
+interface MessageStore {
+    /** false if a message with the same (peer, direction, id) already exists — the caller drops the duplicate. */
+    suspend fun insert(m: ChatMessage): Boolean
+    suspend fun outgoing(id: String): ChatMessage?
+    suspend fun message(peerUserId: String, outgoing: Boolean, id: String): ChatMessage?
+    /** Replaces the attachment of one message with [change] of it; false if there is no such message or it has no attachment. */
+    suspend fun updateAttachment(peerUserId: String, outgoing: Boolean, id: String, change: (MessageAttachment) -> MessageAttachment): Boolean
+    /** Incoming messages whose file is not on this phone yet and has not finally failed, oldest first. */
+    suspend fun incompleteDownloads(): List<ChatMessage>
+    /** Applies the status only if ticks move forward (see [outgoingStatusMayReplace]); true if it changed. */
+    suspend fun setOutgoingStatus(id: String, status: MsgStatus): Boolean
+    /** Outgoing messages (texts and group changes) still PENDING, oldest first. */
+    suspend fun pendingOutgoing(): List<ChatMessage>
+    /** Outgoing TEXT messages to this peer that are SENT but not yet confirmed delivered, oldest first. */
+    suspend fun sentUnconfirmed(peerUserId: String, limit: Int = 50): List<ChatMessage>
+    /** Marks every unread incoming TEXT message of the chat as read and returns them with their senders. */
+    suspend fun markIncomingRead(peerUserId: String): List<ReadMark>
+
+    // ---- group messages: one delivery per member ----
+    suspend fun addDeliveries(messageId: String, userIds: List<String>)
+    suspend fun deliveries(messageId: String): List<Delivery>
+    /** Moves one delivery forward (never back); false if there is no such delivery or nothing changed. */
+    suspend fun setDelivery(messageId: String, userId: String, status: MsgStatus): Boolean
+    /** Outgoing group messages this member's phone has not confirmed yet (delivery SENT), oldest first. */
+    suspend fun sentUnconfirmedTo(userId: String, limit: Int = 50): List<ChatMessage>
+    /**
+     * Forgets the deliveries to [userId] in the chat [peerUserId] that are not READ yet (the person is no longer in
+     * the group) and returns the ids of the messages they belonged to. The message [except] keeps its delivery:
+     * the news of a removal still has to reach the person removed.
+     */
+    suspend fun dropOpenDeliveries(peerUserId: String, userId: String, except: String? = null): List<String>
+    /** Removes incoming messages of a chat that were not written by one of [senders]. */
+    suspend fun dropIncomingNotFrom(peerUserId: String, senders: Set<String>)
+    suspend fun enqueueReceipt(peerUserId: String, kind: ReceiptKind, messageIds: List<String>)
+    suspend fun pendingReceipts(): List<PendingReceipt>
+    suspend fun clearReceipt(id: String)
+}
+
+class InMemoryMessageStore : MessageStore {
+    private val lock = Mutex()
+    private val messages = ArrayList<ChatMessage>()
+    private val receipts = LinkedHashMap<String, PendingReceipt>()
+    private val deliveries = ArrayList<Delivery>()
+
+    suspend fun chat(peerUserId: String): List<ChatMessage> = lock.withLock { messages.filter { it.peerUserId == peerUserId } }
+
+    override suspend fun insert(m: ChatMessage): Boolean = lock.withLock {
+        if (messages.any { it.id == m.id && it.peerUserId == m.peerUserId && it.outgoing == m.outgoing }) false
+        else { messages += m; true }
+    }
+
+    override suspend fun outgoing(id: String): ChatMessage? = lock.withLock { messages.firstOrNull { it.outgoing && it.id == id } }
+
+    override suspend fun message(peerUserId: String, outgoing: Boolean, id: String): ChatMessage? = lock.withLock {
+        messages.firstOrNull { it.id == id && it.peerUserId == peerUserId && it.outgoing == outgoing }
+    }
+
+    override suspend fun updateAttachment(peerUserId: String, outgoing: Boolean, id: String, change: (MessageAttachment) -> MessageAttachment): Boolean = lock.withLock {
+        val i = messages.indexOfFirst { it.id == id && it.peerUserId == peerUserId && it.outgoing == outgoing }
+        val att = messages.getOrNull(i)?.attachment ?: return@withLock false
+        messages[i] = messages[i].copy(attachment = change(att)); true
+    }
+
+    override suspend fun incompleteDownloads(): List<ChatMessage> = lock.withLock {
+        messages.filter { m -> !m.outgoing && m.attachment?.let { it.localPath == null && it.transfer != TransferState.FAILED && it.transfer != TransferState.DONE } == true }
+    }
+
+    override suspend fun setOutgoingStatus(id: String, status: MsgStatus): Boolean = lock.withLock {
+        val i = messages.indexOfFirst { it.outgoing && it.id == id }
+        if (i < 0 || !outgoingStatusMayReplace(status, messages[i].status)) false
+        else { messages[i] = messages[i].copy(status = status); true }
+    }
+
+    override suspend fun pendingOutgoing(): List<ChatMessage> = lock.withLock {
+        messages.filter { it.outgoing && (it.kind == MsgKind.TEXT || it.kind == MsgKind.GROUP_NOTE) && it.status == MsgStatus.PENDING }
+    }
+
+    override suspend fun sentUnconfirmed(peerUserId: String, limit: Int): List<ChatMessage> = lock.withLock {
+        messages.filter { it.outgoing && it.kind == MsgKind.TEXT && it.peerUserId == peerUserId && it.status == MsgStatus.SENT }.takeLast(limit)
+    }
+
+    override suspend fun markIncomingRead(peerUserId: String): List<ReadMark> = lock.withLock {
+        val marks = ArrayList<ReadMark>()
+        for (i in messages.indices) {
+            val m = messages[i]
+            if (!m.outgoing && m.peerUserId == peerUserId && m.kind == MsgKind.TEXT && m.status == MsgStatus.RECEIVED) {
+                messages[i] = m.copy(status = MsgStatus.RECEIVED_READ); marks += ReadMark(m.senderUserId ?: m.peerUserId, m.id)
+            }
+        }
+        marks
+    }
+    override suspend fun addDeliveries(messageId: String, userIds: List<String>) = lock.withLock {
+        for (u in userIds) if (deliveries.none { it.messageId == messageId && it.userId == u }) deliveries += Delivery(messageId, u, MsgStatus.PENDING)
+    }
+    override suspend fun deliveries(messageId: String): List<Delivery> = lock.withLock { deliveries.filter { it.messageId == messageId } }
+    override suspend fun setDelivery(messageId: String, userId: String, status: MsgStatus): Boolean = lock.withLock {
+        val i = deliveries.indexOfFirst { it.messageId == messageId && it.userId == userId }
+        if (i < 0 || !outgoingStatusMayReplace(status, deliveries[i].status)) false
+        else { deliveries[i] = deliveries[i].copy(status = status); true }
+    }
+    override suspend fun sentUnconfirmedTo(userId: String, limit: Int): List<ChatMessage> = lock.withLock {
+        val ids = deliveries.filter { it.userId == userId && it.status == MsgStatus.SENT }.map { it.messageId }.toSet()
+        messages.filter { it.outgoing && it.id in ids }.takeLast(limit)
+    }
+    override suspend fun dropOpenDeliveries(peerUserId: String, userId: String, except: String?): List<String> = lock.withLock {
+        val inChat = messages.filter { it.outgoing && it.peerUserId == peerUserId && it.id != except }.map { it.id }.toSet()
+        val open = deliveries.filter { it.userId == userId && it.status != MsgStatus.READ && it.messageId in inChat }
+        deliveries.removeAll(open)
+        open.map { it.messageId }
+    }
+    override suspend fun dropIncomingNotFrom(peerUserId: String, senders: Set<String>) {
+        lock.withLock { messages.removeAll { !it.outgoing && it.peerUserId == peerUserId && it.senderUserId !in senders } }
+    }
+    override suspend fun enqueueReceipt(peerUserId: String, kind: ReceiptKind, messageIds: List<String>) {
+        lock.withLock { val id = UUID.randomUUID().toString(); receipts[id] = PendingReceipt(id, peerUserId, kind, messageIds) }
+    }
+
+    override suspend fun pendingReceipts(): List<PendingReceipt> = lock.withLock { receipts.values.toList() }
+    override suspend fun clearReceipt(id: String) { lock.withLock { receipts.remove(id) } }
+}
+
+/** Where groups live. Implemented in memory (tests, command-line peer) and with Room (the app). */
+interface GroupStore {
+    suspend fun group(id: String): Group?
+    suspend fun groups(): List<Group>
+    suspend fun save(group: Group)
+}
+
+class InMemoryGroupStore : GroupStore {
+    private val all = java.util.concurrent.ConcurrentHashMap<String, Group>()
+    override suspend fun group(id: String): Group? = all[id]
+    override suspend fun groups(): List<Group> = all.values.sortedBy { it.createdAt }
+    override suspend fun save(group: Group) { all[group.id] = group }
+}

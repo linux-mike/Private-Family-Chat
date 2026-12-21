@@ -1,0 +1,56 @@
+# Family Chat behind nginx. Copy to /etc/nginx/conf.d/familychat.conf, put your own name in place of
+# chat.example.com (four places), then:  nginx -t && systemctl reload nginx
+# The certificate is expected where certbot puts it (see README, "Web address and certificate").
+map $http_upgrade $familychat_upgrade { default upgrade; '' close; }
+
+server {
+    listen 80; listen [::]:80;
+    server_name chat.example.com;
+    location /.well-known/acme-challenge/ { root /var/www/html; }   # certificate renewal
+    location / { return 301 https://$host$request_uri; }
+}
+
+server {
+    listen 443 ssl; listen [::]:443 ssl;
+    server_name chat.example.com;
+    ssl_certificate /etc/letsencrypt/live/chat.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/chat.example.com/privkey.pem;
+    access_log off;   # privacy: no record of who talks to the chat server when
+    error_log /var/log/nginx/familychat.error.log warn;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "no-referrer" always;
+    add_header X-Robots-Tag "noindex, nofollow" always;
+    client_max_body_size 2m;   # a registration is about 250 KB, a profile photo at most 1 MB; files have their own limit below
+
+    # The same for every location. X-Real-IP must be set here: the server limits sign-up attempts by it,
+    # and setting it here is what stops a client from making one up.
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-Proto https;
+
+    location = /v1/ws {
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $familychat_upgrade;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+        proxy_buffering off;
+        proxy_pass http://127.0.0.1:3920;
+    }
+    # Encrypted files in transit: up to 110 MB each, passed straight through instead of being written to nginx's disk first.
+    location /v1/media {
+        client_max_body_size 116m;
+        proxy_request_buffering off;
+        proxy_buffering off;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+        proxy_pass http://127.0.0.1:3920;
+    }
+    location / {
+        proxy_pass http://127.0.0.1:3920;
+    }
+}

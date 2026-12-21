@@ -1,0 +1,158 @@
+package app.familychat.android.data
+
+import app.familychat.core.msg.ChatMessage
+import app.familychat.core.msg.Delivery
+import app.familychat.core.msg.ReadMark
+import app.familychat.core.msg.MessageAttachment
+import app.familychat.core.msg.TransferState
+import app.familychat.protocol.AttachmentKind
+import app.familychat.core.msg.MessageStore
+import app.familychat.core.msg.MsgKind
+import app.familychat.core.msg.MsgStatus
+import app.familychat.core.msg.PendingReceipt
+import app.familychat.core.msg.outgoingStatusMayReplace
+import app.familychat.protocol.ReceiptKind
+import app.familychat.protocol.WireJson
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
+import java.util.UUID
+
+/** One row of the chat list. [lastMessage] may be a notice (see `MsgKind`), not only text. */
+data class ChatSummary(
+    val peerUserId: String,
+    val displayName: String,
+    val avatarVersion: Int,
+    val removed: Boolean,
+    val lastMessage: ChatMessage?,
+    val unreadCount: Int,
+    /** For a group chat [peerUserId] is the group's chat id and [displayName] its name. */
+    val isGroup: Boolean = false,
+    /** The group's small photo (JPEG, base64), if it has one. */
+    val groupPhoto: String? = null,
+    /** Who wrote [lastMessage], for a group chat; null for own messages and one-to-one chats. */
+    val lastSenderName: String? = null,
+)
+
+/**
+ * core's [MessageStore] on the encrypted Room database, plus the queries the screens observe.
+ *
+ * "Oldest first" and the order of [messages] are the order of insertion on this phone
+ * (`localOrder`), not the senders' clocks.
+ */
+class RoomMessageStore(db: AppDb) : MessageStore {
+    private val dao = db.messageDao()
+
+    override suspend fun insert(m: ChatMessage): Boolean = dao.insertIfAbsent(m.toEntity())
+
+    override suspend fun outgoing(id: String): ChatMessage? = dao.outgoing(id)?.toChatMessage()
+
+    override suspend fun message(peerUserId: String, outgoing: Boolean, id: String): ChatMessage? =
+        dao.message(peerUserId, outgoing, id)?.toChatMessage()
+
+    override suspend fun updateAttachment(peerUserId: String, outgoing: Boolean, id: String, change: (MessageAttachment) -> MessageAttachment): Boolean =
+        dao.change(peerUserId, outgoing, id) { row -> row.attachment()?.let { row.with(change(it)) } }
+
+    override suspend fun incompleteDownloads(): List<ChatMessage> = dao.incompleteDownloads().map { it.toChatMessage() }
+
+    /** The chat's messages that carry a file, newest first (for the media overview). */
+    fun media(peerUserId: String): Flow<List<ChatMessage>> = dao.mediaFlow(peerUserId).map { list -> list.map { it.toChatMessage() } }
+
+    /** Paths of every file this phone keeps for the chat (sent originals and received downloads). */
+    suspend fun localFiles(peerUserId: String): List<String> = dao.localFiles(peerUserId)
+
+    override suspend fun setOutgoingStatus(id: String, status: MsgStatus): Boolean =
+        dao.updateOutgoingStatus(id, status.name) { current -> outgoingStatusMayReplace(status, MsgStatus.valueOf(current)) }
+
+    override suspend fun pendingOutgoing(): List<ChatMessage> = dao.pendingOutgoing().map { it.toChatMessage() }
+
+    override suspend fun sentUnconfirmed(peerUserId: String, limit: Int): List<ChatMessage> =
+        dao.sentUnconfirmedNewestFirst(peerUserId, limit).asReversed().map { it.toChatMessage() }
+
+    override suspend fun markIncomingRead(peerUserId: String): List<ReadMark> = dao.markIncomingRead(peerUserId).map { ReadMark(it.senderUserId, it.id) }
+
+    override suspend fun addDeliveries(messageId: String, userIds: List<String>) =
+        dao.insertDeliveries(userIds.map { DeliveryEntity(messageId, it, MsgStatus.PENDING.name) })
+    override suspend fun deliveries(messageId: String): List<Delivery> = dao.deliveries(messageId).map { Delivery(it.messageId, it.userId, MsgStatus.valueOf(it.status)) }
+    override suspend fun setDelivery(messageId: String, userId: String, status: MsgStatus): Boolean =
+        dao.updateDelivery(messageId, userId, status.name) { current -> outgoingStatusMayReplace(status, MsgStatus.valueOf(current)) }
+    override suspend fun sentUnconfirmedTo(userId: String, limit: Int): List<ChatMessage> =
+        dao.sentUnconfirmedToNewestFirst(userId, limit).asReversed().map { it.toChatMessage() }
+    override suspend fun dropOpenDeliveries(peerUserId: String, userId: String, except: String?): List<String> = dao.dropOpenDeliveries(peerUserId, userId, except)
+    override suspend fun dropIncomingNotFrom(peerUserId: String, senders: Set<String>) = dao.dropIncomingNotFrom(peerUserId, senders.toList())
+
+    override suspend fun enqueueReceipt(peerUserId: String, kind: ReceiptKind, messageIds: List<String>) {
+        dao.insertReceipt(
+            ReceiptEntity(UUID.randomUUID().toString(), peerUserId, kind.name, WireJson.encodeToString(IDS, messageIds)),
+        )
+    }
+
+    override suspend fun pendingReceipts(): List<PendingReceipt> = dao.receipts().map {
+        PendingReceipt(it.id, it.peerUserId, ReceiptKind.valueOf(it.kind), WireJson.decodeFromString(IDS, it.messageIds))
+    }
+
+    override suspend fun clearReceipt(id: String) = dao.deleteReceipt(id)
+
+    // ---- for the screens
+
+    /**
+     * One entry per peer with at least one stored message, most recent activity first.
+     * `unreadCount` counts incoming text messages not yet marked read; the name comes from the
+     * contact cache ("Unknown" if the peer is not in it).
+     */
+    fun chats(): Flow<List<ChatSummary>> = dao.chatsFlow().map { rows ->
+        rows.map {
+            ChatSummary(
+                peerUserId = it.message.peerUserId,
+                displayName = it.groupName ?: it.contactName ?: UNKNOWN_NAME,
+                isGroup = it.groupName != null,
+                groupPhoto = it.groupPhoto,
+                lastSenderName = it.senderName.takeIf { _ -> it.groupName != null && !it.message.outgoing },
+                avatarVersion = it.contactAvatarVersion ?: 0,
+                removed = it.contactRemoved ?: false,
+                lastMessage = it.message.toChatMessage(),
+                unreadCount = it.unreadCount,
+            )
+        }
+    }
+
+    /** All messages of one chat, oldest → newest in insertion order. */
+    /** Calls made, taken and missed, newest first. */
+    fun calls(): Flow<List<ChatMessage>> = dao.callsFlow().map { list -> list.map { it.toChatMessage() } }
+
+    fun messages(peerUserId: String): Flow<List<ChatMessage>> =
+        dao.messagesFlow(peerUserId).map { list -> list.map { it.toChatMessage() } }
+
+    /** Deletes the chat's messages from this phone (queued receipts for the peer are still sent). */
+    suspend fun deleteChat(peerUserId: String) = dao.deleteChat(peerUserId)
+
+    companion object {
+        const val UNKNOWN_NAME = "Unknown"
+        private val IDS = ListSerializer(String.serializer())
+    }
+}
+
+internal fun ChatMessage.toEntity(): MessageEntity =
+    MessageEntity(id, peerUserId, outgoing, body, sentAt, serverTimestamp, status.name, kind.name, sender = senderUserId).with(attachment)
+
+/** A copy with the attachment columns set from [a] (all null for no attachment). */
+internal fun MessageEntity.with(a: MessageAttachment?): MessageEntity = copy(
+    attKind = a?.kind?.name, attMime = a?.mime, attFileName = a?.fileName, attSize = a?.size, attWidth = a?.width, attHeight = a?.height,
+    attDurationMs = a?.durationMs, attPreview = a?.preview, attMediaId = a?.mediaId, attKey = a?.key, attDigest = a?.digest,
+    attLocalPath = a?.localPath, attTransfer = a?.transfer?.name, attFailure = a?.failure,
+)
+
+/** The row's attachment, or null if the message has none. A kind this version does not know is shown as a plain file. */
+internal fun MessageEntity.attachment(): MessageAttachment? {
+    val kind = attKind ?: return null
+    return MessageAttachment(
+        kind = AttachmentKind.entries.firstOrNull { it.name == kind } ?: AttachmentKind.FILE,
+        mime = attMime ?: "application/octet-stream", fileName = attFileName, size = attSize ?: 0, width = attWidth, height = attHeight,
+        durationMs = attDurationMs, preview = attPreview, mediaId = attMediaId, key = attKey, digest = attDigest, localPath = attLocalPath,
+        transfer = TransferState.entries.firstOrNull { it.name == attTransfer } ?: TransferState.NONE, failure = attFailure,
+    )
+}
+
+internal fun MessageEntity.toChatMessage() =
+    ChatMessage(id, peerUserId, outgoing, body, sentAt, serverTimestamp, MsgStatus.valueOf(status), MsgKind.valueOf(kind), attachment(), sender)

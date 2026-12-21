@@ -1,0 +1,103 @@
+package app.familychat.android.data
+
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+import android.content.Context
+import androidx.room.Database
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
+
+/**
+ * Everything the app remembers, in one SQLCipher-encrypted Room database. The passphrase comes
+ * from [DbKey]; nothing in the file (or its write-ahead log) is readable without it.
+ *
+ * Schema version 4 (1 → 2 added the attachment columns of `messages`, 2 → 3 groups, 3 → 4 when each member joined).
+ * Phones in use hold real chats:
+ * every change of the schema needs a migration here and a test that keeps the old rows.
+ */
+@Database(
+    entities = [
+        AccountEntity::class,
+        ContactEntity::class,
+        MessageEntity::class,
+        ReceiptEntity::class,
+        GroupEntity::class,
+        GroupMemberEntity::class,
+        DeliveryEntity::class,
+        SessionEntity::class,
+        PreKeyEntity::class,
+        SignedPreKeyEntity::class,
+        KyberPreKeyEntity::class,
+        KyberBaseKeyEntity::class,
+        IdentityEntity::class,
+        SenderKeyEntity::class,
+    ],
+    version = 4,
+    exportSchema = true,
+)
+abstract class AppDb : RoomDatabase() {
+    abstract fun accountDao(): AccountDao
+    abstract fun contactDao(): ContactDao
+    abstract fun messageDao(): MessageDao
+    abstract fun groupDao(): GroupDao
+    abstract fun signalDao(): SignalDao
+
+    companion object {
+        const val DEFAULT_NAME = "familychat.db"
+
+        /** Messages can carry a file. Only adds nullable columns, so every existing row stays as it is. */
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                for ((column, type) in listOf(
+                    "attKind" to "TEXT", "attMime" to "TEXT", "attFileName" to "TEXT", "attSize" to "INTEGER", "attWidth" to "INTEGER",
+                    "attHeight" to "INTEGER", "attDurationMs" to "INTEGER", "attPreview" to "TEXT", "attMediaId" to "TEXT", "attKey" to "TEXT",
+                    "attDigest" to "TEXT", "attLocalPath" to "TEXT", "attTransfer" to "TEXT", "attFailure" to "TEXT",
+                )) db.execSQL("ALTER TABLE messages ADD COLUMN $column $type")
+            }
+        }
+
+        /** Groups: three new tables and the sender of a group message. Existing rows stay as they are. */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE messages ADD COLUMN sender TEXT")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `chat_groups` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `description` TEXT NOT NULL, `photo` TEXT, " +
+                        "`revision` INTEGER NOT NULL, `lastEditor` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `group_members` (`groupId` TEXT NOT NULL, `userId` TEXT NOT NULL, `admin` INTEGER NOT NULL, " +
+                        "`position` INTEGER NOT NULL, PRIMARY KEY(`groupId`, `userId`))",
+                )
+                db.execSQL("CREATE TABLE IF NOT EXISTS `deliveries` (`messageId` TEXT NOT NULL, `userId` TEXT NOT NULL, `status` TEXT NOT NULL, PRIMARY KEY(`messageId`, `userId`))")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_deliveries_userId_status` ON `deliveries` (`userId`, `status`)")
+            }
+        }
+
+        /** When each member joined a group, and when this phone's own membership began: so that a leave counts for the right one. */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE chat_groups ADD COLUMN selfSince INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE group_members ADD COLUMN since INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        /**
+         * Opens (creating if necessary) the encrypted database [name] in the app's database
+         * directory. Keep one instance per process and file. The file itself is opened lazily on
+         * first use, so a wrong [key] shows up as an exception from the first query.
+         *
+         * [key] is not modified and may be discarded by the caller afterwards.
+         */
+        fun open(context: Context, name: String = DEFAULT_NAME, key: ByteArray = DbKey.getOrCreate(context)): AppDb {
+            System.loadLibrary("sqlcipher")
+            // clearPassphrase = false: the helper must be able to reopen the file (Room closes and
+            // reopens connections); it works on its own copy so the caller's array stays intact.
+            val factory = SupportOpenHelperFactory(key.copyOf(), null, false)
+            return Room.databaseBuilder(context.applicationContext, AppDb::class.java, name)
+                .openHelperFactory(factory)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .build()
+        }
+    }
+}
