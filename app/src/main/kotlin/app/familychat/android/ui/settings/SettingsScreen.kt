@@ -1,5 +1,9 @@
 package app.familychat.android.ui.settings
 
+import androidx.compose.material3.Checkbox
+import androidx.compose.ui.platform.LocalResources
+import app.familychat.core.media.MediaClass
+import app.familychat.core.media.NetworkKind
 import app.familychat.android.ui.chat.BlockedListDialog
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
@@ -81,6 +85,47 @@ private fun themeName(choice: ThemeChoice) = when (choice) {
     ThemeChoice.SYSTEM -> R.string.theme_system
 }
 
+private fun autoDownloadTitle(network: NetworkKind) = when (network) {
+    NetworkKind.MOBILE -> R.string.auto_mobile
+    NetworkKind.ROAMING -> R.string.auto_roaming
+    else -> R.string.auto_wifi
+}
+
+private fun mediaClassName(c: MediaClass) = when (c) {
+    MediaClass.PHOTOS -> R.string.media_photos
+    MediaClass.AUDIO -> R.string.media_audio
+    MediaClass.VIDEOS -> R.string.media_videos
+    MediaClass.DOCUMENTS -> R.string.media_documents
+}
+
+/** One line for the settings: what loads by itself on a kind of connection. */
+fun autoDownloadSummary(resources: android.content.res.Resources, classes: Set<MediaClass>): String = when {
+    classes.isEmpty() -> resources.getString(R.string.auto_none)
+    classes.containsAll(MediaClass.entries) -> resources.getString(R.string.auto_all)
+    else -> MediaClass.entries.filter { it in classes }.joinToString(", ") { resources.getString(mediaClassName(it)) }
+}
+
+/** The kinds of files that load by themselves on one kind of connection. Nothing is taken before OK. */
+@Composable
+fun AutoDownloadDialog(title: String, chosen: Set<MediaClass>, onDone: (Set<MediaClass>) -> Unit, onDismiss: () -> Unit) {
+    var now by remember { mutableStateOf(chosen) }
+    AlertDialog(onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column {
+                MediaClass.entries.forEach { c ->
+                    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).toggleable(c in now, role = Role.Checkbox) { on -> now = if (on) now + c else now - c },
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(c in now, onCheckedChange = null)
+                        Text(stringResource(mediaClassName(c)), Modifier.padding(start = 16.dp), style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton({ onDone(now); onDismiss() }) { Text(stringResource(R.string.ok)) } },
+        dismissButton = { TextButton(onDismiss) { Text(stringResource(R.string.cancel)) } })
+}
+
 /** Dark, light, or as the phone is set. The one that is tapped is taken at once. */
 @Composable
 fun ThemeDialog(choice: ThemeChoice, onPick: (ThemeChoice) -> Unit, onDismiss: () -> Unit) {
@@ -134,6 +179,20 @@ fun SettingsScreen(onBack: () -> Unit, onWallpaper: () -> Unit = {}) {
             val linkPreviews = container().linkPreviews
             val previewsOn by linkPreviews.on.collectAsStateWithLifecycle()
             SwitchEntry(stringResource(R.string.settings_link_previews), stringResource(R.string.settings_link_previews_body), previewsOn, linkPreviews::set)
+            val autoDownload = container().autoDownload
+            val autoRules by autoDownload.rules.collectAsStateWithLifecycle()
+            var askAuto by remember { mutableStateOf<NetworkKind?>(null) }
+            val resources = LocalResources.current
+            Column(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 18.dp, bottom = 2.dp)) {
+                Text(stringResource(R.string.settings_auto_download), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                Text(stringResource(R.string.settings_auto_download_body), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            for (net in listOf(NetworkKind.MOBILE, NetworkKind.WIFI, NetworkKind.ROAMING)) {
+                Entry(stringResource(autoDownloadTitle(net)), autoDownloadSummary(resources, autoRules.on(net))) { askAuto = net }
+            }
+            askAuto?.let { net ->
+                AutoDownloadDialog(stringResource(autoDownloadTitle(net)), autoRules.on(net), onDone = { autoDownload.set(net, it) }, onDismiss = { askAuto = null })
+            }
             val presence = container().presenceSetting
             val presenceOn by presence.on.collectAsStateWithLifecycle()
             SwitchEntry(stringResource(R.string.settings_last_seen), stringResource(R.string.settings_last_seen_body), presenceOn, presence::set)

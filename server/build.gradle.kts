@@ -20,6 +20,7 @@ dependencies {
     implementation(libs.ktor.server.content.negotiation)
     implementation(libs.ktor.server.websockets)
     implementation(libs.ktor.server.status.pages)
+    implementation(libs.ktor.server.partial.content)
     implementation(libs.ktor.serialization.json)
     implementation(libs.hikari)
     implementation(libs.postgres)

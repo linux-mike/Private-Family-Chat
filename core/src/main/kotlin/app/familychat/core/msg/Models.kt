@@ -41,6 +41,8 @@ object TransferFailure {
     const val INVALID = "invalid"
     /** Sending the file failed several times in a row; it is tried again only when the person asks. */
     const val UPLOAD = "upload_failed"
+    /** This phone has too little free space for the file. */
+    const val NO_SPACE = "no_space"
 }
 
 /** A file belonging to a message, as this phone knows it. */

@@ -43,11 +43,13 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.signal.libsignal.protocol.state.SignalProtocolStore
 import java.io.IOException
@@ -60,6 +62,9 @@ private val GROUP_ID = Regex("[0-9a-fA-F-]{36}")
 private const val EARLY_KEPT = 200
 private const val EARLY_KEPT_MS = 3_600_000L
 private const val PREKEY_LOW_WATER = 20
+/** So many answers in a row that leave a large upload where it was, and the try is given up. */
+private const val STALLED_PIECES = 3
+private const val DOWNLOADS_BY_THEMSELVES = 2
 private const val PREKEY_BATCH = 100
 private const val RESYNC_MIN_INTERVAL_MS = 60_000L
 const val MAX_BODY_CHARS = 16_000
@@ -104,6 +109,15 @@ class MessageEngine(
     /** Which received files are fetched without asking. */
     private val autoDownload: (MessageAttachment) -> Boolean = { (it.kind == AttachmentKind.IMAGE || it.kind == AttachmentKind.VOICE || it.round) && it.size <= 16L * 1024 * 1024 },
     private val maxAttachmentBytes: Long = MAX_ATTACHMENT_BYTES,
+    /**
+     * What must outlast a restart: the encrypted copies of large files on their way up, and the beginnings of files
+     * on their way down. Cleared of what nothing waits for any more, never wholesale.
+     */
+    private val transferDir: File = File(tempDir.parentFile ?: tempDir, "transfers"),
+    /** A file whose encrypted form is longer than this goes up in pieces of this size. */
+    private val pieceBytes: Int = app.familychat.protocol.UPLOAD_PIECE_BYTES,
+    /** How much room there is where this folder lies. */
+    private val freeSpace: (File) -> Long = { it.usableSpace },
     /** Ask the server to drop its copy once a file is safely here. Off for a peer that passes files on unopened. */
     private val deleteAfterDownload: Boolean = true,
     private val groups: GroupStore = InMemoryGroupStore(),
@@ -179,12 +193,49 @@ class MessageEngine(
     private class UploadTry(val count: Int, val notBefore: Long)
     private val notInGroupSaid = ConcurrentHashMap<String, Long>()
     private val uploadTries = ConcurrentHashMap<String, UploadTry>()
+    private val journal = UploadJournal(transferDir)
+    private val _progress = kotlinx.coroutines.flow.MutableStateFlow<Map<String, Float>>(emptyMap())
+    /**
+     * How far the file transfers running right now are, from 0 to 1, by [transferKey]. A transfer that is not
+     * listed is not running, or its length is not known yet.
+     */
+    val progress: kotlinx.coroutines.flow.StateFlow<Map<String, Float>> = _progress
+
+    private fun showProgress(key: String, done: Long, of: Long) {
+        val now = if (of <= 0) 0f else (done.toDouble() / of).toFloat().coerceIn(0f, 1f)
+        val before = _progress.value[key]
+        // Whole percents are enough; a large download would otherwise report tens of thousands of times.
+        if (before != null && now < 1f && now - before < 0.01f) return
+        // Several transfers report from their own threads: each change is made on top of the newest state.
+        _progress.update { it + (key to maxOf(now, it[key] ?: 0f)) }
+    }
+    private fun clearProgress(key: String) { _progress.update { it - key } }
+    /** How far each large upload had got when it was last seen to move: a try that gets no further counts as failed. */
+    private val uploadReached = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    /** The name of a message's file transfer in [progress]. */
+    fun transferKey(outgoing: Boolean, messageId: String): String = (if (outgoing) "o" else "i") + messageId
+
+    /** A large file of a deleted message is no longer wanted: neither its copy here nor what the server has of it. */
+    private suspend fun abandonUpload(messageId: String, uploadId: String? = journal.uploadId(messageId)) {
+        journal.drop(messageId)
+        uploadReached.remove(messageId)
+        if (uploadId != null) try { api.cancelUpload(uploadId) } catch (e: IOException) { } catch (e: ApiCallException) { }
+    }
     private var jobs: List<Job> = emptyList()
 
     @Synchronized fun start() {
         if (jobs.any { it.isActive }) return
         // Whatever is in the scratch folder belongs to transfers that died with the previous run.
         if (transfers.isEmpty()) tempDir.listFiles()?.forEach { it.delete() }
+        scope.launch(dispatcher) {
+            guarded("tidy transfers") {
+                journal.keepOnly(store.pendingOutgoing().map { it.id })
+                // The beginning of a download nobody came back for in a week.
+                val old = clock() - 7L * 24 * 3600 * 1000
+                transferDir.listFiles()?.filter { it.name.startsWith("down-") && it.lastModified() < old }?.forEach { it.delete() }
+            }
+        }
         jobs = listOf(
             scope.launch { connection.incoming.collect { frame -> guarded("frame") { handle(frame) } } },
             scope.launch {
@@ -466,6 +517,7 @@ class MessageEngine(
         val m = store.message(chatId, outgoing, messageId) ?: return@withContext
         store.delete(chatId, outgoing, messageId)
         _events.emit(EngineEvent.MessageChanged(chatId, messageId, m.attachment?.localPath))
+        if (outgoing && m.attachment != null) abandonUpload(messageId)
     }
 
     /** Stars a message on this phone, or takes the star away. Nobody else learns of it. */
@@ -826,8 +878,8 @@ class MessageEngine(
             return false
         }
         /** The message stays queued for a later try — or, after [uploadAttempts] failures in a row, is marked as not sent. */
-        suspend fun tryLater(): Boolean {
-            val failed = (uploadTries[msg.id]?.count ?: 0) + 1
+        suspend fun tryLater(progressed: Boolean = false): Boolean {
+            val failed = if (progressed) 1 else (uploadTries[msg.id]?.count ?: 0) + 1
             if (failed >= uploadAttempts) { uploadTries.remove(msg.id); return giveUp(TransferFailure.UPLOAD) }
             uploadTries[msg.id] = UploadTry(failed, monotonicMs() + uploadBackoffMs(failed))
             changeAttachment(peer, true, msg.id) { it.copy(transfer = TransferState.NONE) }
@@ -838,6 +890,9 @@ class MessageEngine(
         if (source == null || !source.isFile) return giveUp(TransferFailure.MISSING)
         val size = source.length()
         if (size > maxAttachmentBytes) return giveUp(TransferFailure.TOO_LARGE)
+        val encryptedSize = AttachmentCipher.encryptedSize(size)
+        if (encryptedSize > pieceBytes) return uploadInPieces(msg, source, ::giveUp, ::tryLater)
+        if (freeSpace(tempDir.also { it.mkdirs() }) < encryptedSize) return giveUp(TransferFailure.NO_SPACE)
         changeAttachment(peer, true, msg.id) { it.copy(transfer = TransferState.IN_PROGRESS, failure = null) }
         tempDir.mkdirs()
         val sealed = File(tempDir, "up-${UUID.randomUUID()}")
@@ -863,18 +918,120 @@ class MessageEngine(
         }
     }
 
+    /**
+     * A large file: its encrypted copy is kept until all of it is on the server, and goes up piece by piece. A try that
+     * fails goes on, next time, after the last piece the server has. True if the message is now ready to go out.
+     */
+    private suspend fun uploadInPieces(
+        msg: ChatMessage, source: File,
+        giveUp: suspend (String) -> Boolean, tryLater: suspend (Boolean) -> Boolean,
+    ): Boolean {
+        val peer = msg.peerUserId
+        val size = source.length()
+        val key = transferKey(true, msg.id)
+        var uploadId: String? = null
+        var progressed = false
+        suspend fun stillWanted() = store.message(peer, true, msg.id)?.attachment != null
+        try {
+            transferDir.mkdirs()
+            var entry = journal.find(msg.id, source)
+            if (entry == null) {
+                if (freeSpace(transferDir) < AttachmentCipher.encryptedSize(size)) return giveUp(TransferFailure.NO_SPACE)
+                changeAttachment(peer, true, msg.id) { it.copy(transfer = TransferState.IN_PROGRESS, failure = null) }
+                val part = File(transferDir, journal.sealedFile(msg.id).name + ".part")
+                val newKey = AttachmentCipher.newKey()
+                val digest = source.inputStream().use { input -> part.outputStream().use { out -> AttachmentCipher.encrypt(newKey, input, size, out) } }
+                if (!part.renameTo(journal.sealedFile(msg.id))) { part.delete(); throw IOException("could not keep the encrypted copy") }
+                entry = journal.put(msg.id, newKey, digest, source)
+            } else {
+                changeAttachment(peer, true, msg.id) { it.copy(transfer = TransferState.IN_PROGRESS, failure = null) }
+            }
+            val total = entry.sealed.length()
+            uploadId = entry.uploadId
+            var offset = 0L
+            if (uploadId != null) {
+                // Begun before: go on after what the server has, unless it has cleared the upload away meanwhile.
+                try { offset = api.uploadState(uploadId).received } catch (e: ApiCallException) { if (e.status == 404) uploadId = null else throw e }
+            }
+            if (uploadId == null) {
+                // In a group every member fetches the file: the server keeps it until that many have.
+                val readers = if (isGroupChat(peer)) store.deliveries(msg.id).count { it.status != MsgStatus.FAILED }.coerceAtLeast(1) else 1
+                uploadId = api.beginUpload(total, readers).id
+                journal.setUploadId(msg.id, uploadId)
+                offset = 0L
+            }
+            /** A count the server cannot have: the upload is dropped there and begun again at the next try. */
+            suspend fun distrust(): Nothing {
+                uploadId?.let { id -> try { api.cancelUpload(id) } catch (e: IOException) { } catch (e: ApiCallException) { } }
+                journal.setUploadId(msg.id, null)
+                uploadReached.remove(msg.id)
+                throw IOException("the server's count of the file makes no sense")
+            }
+            if (offset < 0 || offset > total) distrust()
+            fun reached(now: Long) { if (now > (uploadReached[msg.id] ?: 0L)) { uploadReached[msg.id] = now; progressed = true } }
+            reached(offset)
+            showProgress(key, offset, total)
+            var stalled = 0
+            while (offset < total) {
+                if (!stillWanted()) { abandonUpload(msg.id, uploadId); return false }
+                val length = minOf(pieceBytes.toLong(), total - offset).toInt()
+                val next = try {
+                    api.uploadPiece(uploadId, entry.sealed, offset, length).received
+                } catch (e: ApiCallException) {
+                    // The server's copy ends somewhere else (a piece arrived whose answer never did): ask, and go on from there.
+                    if (e.status == 409) api.uploadState(uploadId).received else throw e
+                }
+                if (next < 0 || next > total) distrust()
+                // A server that takes pieces without getting anywhere is not sent the same piece for ever.
+                if (next <= offset && ++stalled >= STALLED_PIECES) throw IOException("the upload does not get any further")
+                if (next > offset) stalled = 0
+                offset = next
+                reached(offset)
+                showProgress(key, offset, total)
+            }
+            val mediaId = api.finishUpload(uploadId)
+            uploadReached.remove(msg.id)
+            val kept = changeAttachment(peer, true, msg.id) {
+                it.copy(size = size, mediaId = mediaId, key = entry.key.b64(), digest = entry.digest.b64(), transfer = TransferState.DONE, failure = null)
+            }
+            journal.drop(msg.id)
+            uploadTries.remove(msg.id)
+            if (!kept) {
+                // Deleted in the last moment: nobody will ever ask for the file.
+                try { api.deleteMedia(mediaId) } catch (e: IOException) { } catch (e: ApiCallException) { }
+            }
+            return kept
+        } catch (e: ApiCallException) {
+            if (!stillWanted()) { abandonUpload(msg.id, uploadId); return false }
+            if (e.status == 413) { abandonUpload(msg.id, uploadId); return giveUp(if (e.code == TransferFailure.QUOTA) TransferFailure.QUOTA else TransferFailure.TOO_LARGE) }
+            if (e.status == 404) journal.setUploadId(msg.id, null)   // the server no longer knows the upload: begin it again next time
+            return tryLater(progressed)
+        } catch (e: IOException) {
+            if (!stillWanted()) { abandonUpload(msg.id, uploadId); return false }
+            return tryLater(progressed)
+        } finally {
+            clearProgress(key)
+        }
+    }
+
     /** After a (re)connect: fetch what should have loaded by itself, and un-stick what a killed app left "loading". */
     private suspend fun resumeDownloads() {
         for (m in store.incompleteDownloads()) {
             val att = m.attachment ?: continue
             if ("down:${m.peerUserId}/${m.id}" in transfers) continue
-            if (autoDownload(att)) startDownload(m.peerUserId, m.id)
+            if (autoDownload(att)) startDownload(m.peerUserId, m.id, waitsItsTurn = true)
             else if (att.transfer == TransferState.IN_PROGRESS) changeAttachment(m.peerUserId, false, m.id) { it.copy(transfer = TransferState.NONE) }
         }
     }
 
-    private fun startDownload(peerUserId: String, messageId: String) {
-        scope.launch(dispatcher) { guarded("download") { fetch(peerUserId, messageId) } }
+    /** Files that load by themselves take turns, so that a pile of them waiting does not all come down at once. */
+    private val byItself = kotlinx.coroutines.sync.Semaphore(DOWNLOADS_BY_THEMSELVES)
+
+    /** [waitsItsTurn]: the file loads by itself; one that was tapped starts at once. */
+    private fun startDownload(peerUserId: String, messageId: String, waitsItsTurn: Boolean = false) {
+        scope.launch(dispatcher) {
+            guarded("download") { if (waitsItsTurn) byItself.withPermit { fetch(peerUserId, messageId) } else fetch(peerUserId, messageId) }
+        }
     }
 
     private suspend fun fetch(peerUserId: String, messageId: String) {
@@ -884,33 +1041,57 @@ class MessageEngine(
             val att = store.message(peerUserId, false, messageId)?.attachment ?: return
             if (att.transfer == TransferState.DONE && att.localPath?.let { File(it).isFile } == true) return
             val wire = att.toWire() ?: return
-            changeAttachment(peerUserId, false, messageId) { it.copy(transfer = TransferState.IN_PROGRESS, failure = null) }
             suspend fun end(state: TransferState, reason: String? = null) =
                 changeAttachment(peerUserId, false, messageId) { it.copy(transfer = state, failure = reason) }
-            tempDir.mkdirs(); mediaDir.mkdirs()
-            val sealed = File(tempDir, "down-${UUID.randomUUID()}")
+            tempDir.mkdirs(); mediaDir.mkdirs(); transferDir.mkdirs()
+            // What arrived of the encrypted file stays until all of it is here, so that a second try fetches the rest only.
+            val sealed = File(transferDir, "down-" + UUID.nameUUIDFromBytes(wire.mediaId.toByteArray()))
             val opened = File(tempDir, "open-${UUID.randomUUID()}")
+            val encryptedSize = AttachmentCipher.encryptedSize(wire.size)
+            // Room for the rest of the encrypted file and for the opened one next to it.
+            if (freeSpace(transferDir) < (encryptedSize - sealed.length()).coerceAtLeast(0) + wire.size) { end(TransferState.NONE, TransferFailure.NO_SPACE); return }
+            changeAttachment(peerUserId, false, messageId) { it.copy(transfer = TransferState.IN_PROGRESS, failure = null) }
+            val progressKey = transferKey(false, messageId)
+            var complete = false
             try {
-                api.downloadMedia(wire.mediaId, sealed, AttachmentCipher.encryptedSize(wire.size))
-                opened.outputStream().use { out -> AttachmentCipher.decrypt(wire.key.unb64(), wire.digest.unb64(), wire.size, sealed, out) }
+                var again = false
+                while (true) {
+                    val resumed = sealed.length() > 0
+                    try {
+                        api.downloadMedia(wire.mediaId, sealed, encryptedSize) { got -> showProgress(progressKey, got, encryptedSize) }
+                        complete = true
+                        opened.outputStream().use { out -> AttachmentCipher.decrypt(wire.key.unb64(), wire.digest.unb64(), wire.size, sealed, out) }
+                        break
+                    } catch (e: Exception) {
+                        // What was kept from an earlier try may have been damaged on this phone while the server's file
+                        // is good: before the file is called unusable it is fetched once from the beginning.
+                        if (!resumed || again || !(e is AttachmentInvalidException || e is MediaRejectedException)) throw e
+                        again = true; complete = false
+                        sealed.delete(); opened.delete()
+                        clearProgress(progressKey)
+                    }
+                }
                 // The name on disk is ours alone: nothing the sender wrote ever becomes part of a path.
                 val kept = File(mediaDir, UUID.randomUUID().toString() + extensionFor(wire.mime))
                 if (!opened.renameTo(kept)) { opened.copyTo(kept, overwrite = true) }
                 // Deleted while it was on its way: nothing points to the file, so it must not stay.
                 if (!changeAttachment(peerUserId, false, messageId) { it.copy(localPath = kept.absolutePath, transfer = TransferState.DONE, failure = null) }) kept.delete()
             } catch (e: AttachmentInvalidException) {
-                end(TransferState.FAILED, TransferFailure.INVALID); return
+                complete = true; end(TransferState.FAILED, TransferFailure.INVALID); return
             } catch (e: MediaRejectedException) {
-                end(TransferState.FAILED, TransferFailure.INVALID); return
+                complete = true; end(TransferState.FAILED, TransferFailure.INVALID); return
             } catch (e: IllegalArgumentException) {
-                end(TransferState.FAILED, TransferFailure.INVALID); return   // key or digest was not base64 after all
+                complete = true; end(TransferState.FAILED, TransferFailure.INVALID); return   // key or digest was not base64 after all
             } catch (e: ApiCallException) {
-                if (e.status == 404) end(TransferState.FAILED, TransferFailure.EXPIRED) else end(TransferState.NONE)
+                if (e.status == 404) { complete = true; end(TransferState.FAILED, TransferFailure.EXPIRED) } else end(TransferState.NONE)
                 return
             } catch (e: IOException) {
                 end(TransferState.NONE); return   // offline or out of space: a tap or the next connect tries again
             } finally {
-                sealed.delete(); opened.delete()
+                // Kept only when the connection broke off: then what is here is the beginning of the right file.
+                if (complete) sealed.delete()
+                opened.delete()
+                clearProgress(progressKey)
             }
             if (deleteAfterDownload) {
                 // The file is safe on this phone, so the server need not keep it. If this fails the server's own clean-up does it later.
@@ -1142,7 +1323,7 @@ class MessageEngine(
         if (store.insert(msg)) {
             if (announce) _events.emit(EngineEvent.MessageReceived(msg))
             applyKept(c.id)
-            if (attachment != null && autoDownload(attachment)) startDownload(chatId, c.id)   // never in the way of the next message
+            if (attachment != null && autoDownload(attachment)) startDownload(chatId, c.id, waitsItsTurn = true)   // never in the way of the next message
         }
         // Confirm delivery even for a duplicate: the first confirmation may be what got lost.
         store.enqueueReceipt(peerId, ReceiptKind.DELIVERED, listOf(c.id))

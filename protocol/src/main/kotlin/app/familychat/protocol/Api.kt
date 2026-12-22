@@ -53,6 +53,12 @@ import kotlinx.serialization.Serializable
 /** Answer to an upload of an encrypted file: the id to put into the message. */
 @Serializable data class MediaStored(val id: String)
 
+/** Begins an encrypted file that goes up in pieces: how long it will be and how many people will fetch it. */
+@Serializable data class UploadStart(val size: Long, val readers: Int = 1)
+
+/** An upload in pieces and how much of it the server has, which is where the next piece begins. */
+@Serializable data class UploadState(val id: String, val received: Long)
+
 /**
  * Where calls can be relayed when two phones cannot reach each other directly, and a short-lived pass for it.
  * [urls] is empty if the server has no relay.

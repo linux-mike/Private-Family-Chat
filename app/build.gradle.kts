@@ -37,8 +37,8 @@ android {
         applicationId = "app.familychat.android"
         minSdk = 26
         targetSdk = 37
-        versionCode = 18
-        versionName = "0.9.3"
+        versionCode = 19
+        versionName = "0.9.4"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "SERVER_URL", "\"$serverUrl\"")
         buildConfigField("String", "MAP_TILES", "\"$mapTiles\"")

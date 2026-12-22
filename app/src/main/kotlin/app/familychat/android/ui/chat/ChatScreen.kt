@@ -195,7 +195,8 @@ fun ChatMessage.pickKey(): String = (if (outgoing) "o" else "i") + id
 fun ChatScreen(peerUserId: String, onBack: () -> Unit, onContact: () -> Unit, onMedia: () -> Unit, onView: (ChatMessage) -> Unit, onOpenChat: (String) -> Unit = {},
                onInfo: (ChatMessage) -> Unit = {}, onSearch: () -> Unit = {}) {
     val size by container().chatLook.fontSize.collectAsStateWithLifecycle()
-    CompositionLocalProvider(LocalChatFontScale provides size.scale) { ChatContent(peerUserId, onBack, onContact, onMedia, onView, onOpenChat, onInfo, onSearch) }
+    val transferProgress by container().transferProgress.collectAsStateWithLifecycle()
+    CompositionLocalProvider(LocalChatFontScale provides size.scale, LocalTransferProgress provides transferProgress) { ChatContent(peerUserId, onBack, onContact, onMedia, onView, onOpenChat, onInfo, onSearch) }
 }
 
 @Composable

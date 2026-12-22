@@ -1,5 +1,9 @@
 package app.familychat.e2e
 
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okhttp3.ResponseBody.Companion.asResponseBody
+import okio.buffer
 import app.familychat.core.crypto.CryptoEngine
 import app.familychat.core.crypto.InMemorySignalStore
 import app.familychat.core.crypto.KeyMaterial
@@ -67,9 +71,10 @@ class TestServer(mediaQuotaBytes: Long = 50_000_000) : AutoCloseable {
     suspend fun client(name: String, kind: InviteKind = InviteKind.MEMBER, typingTimeoutMs: Long = 6000,
                        retryIntervalMs: Long = 30_000, inFlightTimeoutMs: Long = 20_000,
                        maxAttachmentBytes: Long = app.familychat.protocol.MAX_ATTACHMENT_BYTES, deleteAfterDownload: Boolean = true,
-                       uploadAttempts: Int = 4, uploadBackoffMs: (Int) -> Long = { 30_000L shl (it - 1) }): TestClient {
+                       uploadAttempts: Int = 4, uploadBackoffMs: (Int) -> Long = { 30_000L shl (it - 1) },
+                       pieceBytes: Int = app.familychat.protocol.UPLOAD_PIECE_BYTES, freeSpace: (java.io.File) -> Long = { it.usableSpace }): TestClient {
         val code = deps.invites.create(kind, null).code
-        return TestClient.register(url, code, name, typingTimeoutMs, retryIntervalMs, inFlightTimeoutMs, maxAttachmentBytes, deleteAfterDownload, uploadAttempts, uploadBackoffMs)
+        return TestClient.register(url, code, name, typingTimeoutMs, retryIntervalMs, inFlightTimeoutMs, maxAttachmentBytes, deleteAfterDownload, uploadAttempts, uploadBackoffMs, pieceBytes, freeSpace)
             .also { clients += it; it.start() }
     }
 
@@ -124,14 +129,54 @@ class TestClient(
     deleteAfterDownload: Boolean = true,
     uploadAttempts: Int = 4,
     uploadBackoffMs: (Int) -> Long = { 30_000L shl (it - 1) },
-) : AutoCloseable {
-    val mediaDir = tempDir("media")
-    val tempDir = tempDir("tmp")
+    private val pieceBytes: Int = app.familychat.protocol.UPLOAD_PIECE_BYTES,
+    private val freeSpace: (java.io.File) -> Long = { it.usableSpace },
+    val mediaDir: java.io.File = tempDir("media"),
+    val tempDir: java.io.File = tempDir("tmp"),
+    /** What must outlast a restart: files on their way up or down. */
+    val transferDir: java.io.File = tempDir("transfers"),
     /** Files the client would hand to the engine for sending live here. */
-    val outbox = tempDir("outbox")
+    val outbox: java.io.File = tempDir("outbox"),
+) : AutoCloseable {
+    private val settings = listOf(typingTimeoutMs, retryIntervalMs, inFlightTimeoutMs)
+    private val limits = maxAttachmentBytes to deleteAfterDownload
+    private val tries = uploadAttempts to uploadBackoffMs
     val userId get() = account.userId
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    val api = ServerApi(url) { account.authToken }
+    /** Every request of this phone to the server, as "METHOD /path", with " @offset" for a piece and " from N" for the rest of a file. */
+    val requests = CopyOnWriteArrayList<String>()
+    /** Runs before each request; throwing an IOException is a connection that drops. */
+    @Volatile var beforeRequest: (String) -> Unit = {}
+    /** If it answers, the request never reaches the server: a server gone wrong, or a hostile one. Gets "METHOD /path". */
+    @Volatile var fakeAnswer: (String) -> Pair<Int, String>? = { null }
+    /** If set, the next download breaks off after this many bytes. Once. */
+    @Volatile var cutNextDownloadAfter: Long? = null
+    private val http = ServerApi.defaultHttpClient.newBuilder().addInterceptor { chain ->
+        val r = chain.request()
+        val line = r.method + " " + r.url.encodedPath + (r.header("X-Fc-Offset")?.let { " @$it" } ?: "") +
+            (r.header("Range")?.let { " from " + it.removePrefix("bytes=").removeSuffix("-") } ?: "")
+        requests += line
+        beforeRequest(line)
+        fakeAnswer(r.method + " " + r.url.encodedPath)?.let { (code, json) ->
+            return@addInterceptor okhttp3.Response.Builder().request(r).protocol(okhttp3.Protocol.HTTP_1_1).code(code).message("fake")
+                .body(json.toResponseBody("application/json".toMediaType())).build()
+        }
+        val resp = chain.proceed(r)
+        val cut = cutNextDownloadAfter
+        if (cut != null && r.method == "GET" && r.url.encodedPath.startsWith("/v1/media/") && resp.isSuccessful) {
+            cutNextDownloadAfter = null
+            val body = resp.body
+            val source = object : okio.ForwardingSource(body.source()) {
+                var passed = 0L
+                override fun read(sink: okio.Buffer, byteCount: Long): Long {
+                    if (passed >= cut) throw java.io.IOException("connection lost (test)")
+                    return super.read(sink, minOf(byteCount, cut - passed)).also { if (it > 0) passed += it }
+                }
+            }
+            resp.newBuilder().body(source.buffer().asResponseBody(body.contentType(), body.contentLength())).build()
+        } else resp
+    }.build()
+    val api = ServerApi(url, http) { account.authToken }
     val connection = ChatConnection(url, { account.authToken }, scope)
     val self = PeerAddress(account.userId, account.deviceId)
     val crypto = CryptoEngine(signal, self)
@@ -141,7 +186,8 @@ class TestClient(
         preKeyIds = { count -> nextPreKeyId.getAndAdd(count) }, typingTimeoutMs = typingTimeoutMs,
         retryIntervalMs = retryIntervalMs, inFlightTimeoutMs = inFlightTimeoutMs,
         mediaDir = mediaDir, tempDir = tempDir, maxAttachmentBytes = maxAttachmentBytes, deleteAfterDownload = deleteAfterDownload,
-        uploadAttempts = uploadAttempts, uploadBackoffMs = uploadBackoffMs, groups = groups)
+        uploadAttempts = uploadAttempts, uploadBackoffMs = uploadBackoffMs, groups = groups,
+        transferDir = transferDir, pieceBytes = pieceBytes, freeSpace = freeSpace)
     val events = CopyOnWriteArrayList<EngineEvent>()
     val media = FakeCallMedia()
     val calls = app.familychat.core.call.CallEngine(account.userId, engine::sendCallSignal, media, engine::recordCall, scope,
@@ -169,15 +215,24 @@ class TestClient(
 
     override fun close() { engine.stop(); scope.cancel() }
 
+    /** The same phone after the app was closed and opened again: same account, same messages, same folders. */
+    fun reopened(): TestClient {
+        close()
+        return TestClient(url, account, signal, store, settings[0], settings[1], settings[2], limits.first, limits.second, tries.first, tries.second,
+            pieceBytes, freeSpace, mediaDir, tempDir, transferDir, outbox).also { it.start() }
+    }
+
     companion object {
         suspend fun register(url: String, code: String, name: String, typingTimeoutMs: Long = 6000,
                              retryIntervalMs: Long = 30_000, inFlightTimeoutMs: Long = 20_000,
                              maxAttachmentBytes: Long = app.familychat.protocol.MAX_ATTACHMENT_BYTES, deleteAfterDownload: Boolean = true,
-                             uploadAttempts: Int = 4, uploadBackoffMs: (Int) -> Long = { 30_000L shl (it - 1) }): TestClient {
+                             uploadAttempts: Int = 4, uploadBackoffMs: (Int) -> Long = { 30_000L shl (it - 1) },
+                             pieceBytes: Int = app.familychat.protocol.UPLOAD_PIECE_BYTES, freeSpace: (java.io.File) -> Long = { it.usableSpace }): TestClient {
             val signal = InMemorySignalStore.create()
             val account = registerAccount(ServerApi(url) { null }, signal, code, name)
             return TestClient(url, account, signal, typingTimeoutMs = typingTimeoutMs, retryIntervalMs = retryIntervalMs, inFlightTimeoutMs = inFlightTimeoutMs,
-                maxAttachmentBytes = maxAttachmentBytes, deleteAfterDownload = deleteAfterDownload, uploadAttempts = uploadAttempts, uploadBackoffMs = uploadBackoffMs)
+                maxAttachmentBytes = maxAttachmentBytes, deleteAfterDownload = deleteAfterDownload, uploadAttempts = uploadAttempts, uploadBackoffMs = uploadBackoffMs,
+                pieceBytes = pieceBytes, freeSpace = freeSpace)
         }
     }
 }

@@ -36,7 +36,7 @@ services:
       # Files in transit (already encrypted on the phones). Each is deleted once its recipient has fetched it,
       # or after 30 days. The limit is per member, for files not yet fetched.
       FC_MEDIA_DIR: /data/media
-      FC_MEDIA_QUOTA_BYTES: ${FC_MEDIA_QUOTA_BYTES:-2147483648}
+      FC_MEDIA_QUOTA_BYTES: ${FC_MEDIA_QUOTA_BYTES:-5368709120}
       # Uploads are refused while they would leave less than this much free on the disk (it is shared with the database).
       FC_MEDIA_RESERVE_BYTES: ${FC_MEDIA_RESERVE_BYTES:-21474836480}
       # The call relay below: where phones find it, and the secret with which this server signs passes for it.

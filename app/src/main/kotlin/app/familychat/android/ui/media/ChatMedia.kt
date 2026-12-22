@@ -103,6 +103,8 @@ fun ChatMediaScreen(peerUserId: String, onBack: () -> Unit, onView: (ChatMessage
         }
     }
 
+    val transferProgress by container().transferProgress.collectAsStateWithLifecycle()
+    androidx.compose.runtime.CompositionLocalProvider(app.familychat.android.ui.chat.LocalTransferProgress provides transferProgress) {
     Scaffold(topBar = {
         if (picked.isEmpty()) BackTopBar(stringResource(R.string.media_and_files), onBack)
         else {
@@ -159,5 +161,6 @@ fun ChatMediaScreen(peerUserId: String, onBack: () -> Unit, onView: (ChatMessage
                 }
             }
         }
+    }
     }
 }

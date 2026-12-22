@@ -26,10 +26,10 @@ object TestDb {
     private val pg = TestPg.start()
 
     /** Every call gets its own empty media folder. */
-    fun config(maxMediaBytes: Long = 5_000_000, mediaQuotaBytes: Long = 50_000_000, mediaReserveBytes: Long = 0) = Config(
+    fun config(maxMediaBytes: Long = 5_000_000, mediaQuotaBytes: Long = 50_000_000, mediaReserveBytes: Long = 0, maxPostBytes: Long = maxMediaBytes) = Config(
         dbUrl = pg.jdbcUrl, dbUser = pg.username, dbPassword = pg.password,
         mediaDir = java.nio.file.Files.createTempDirectory("fc-media").toFile().apply { deleteOnExit() }.path,
-        maxMediaBytes = maxMediaBytes, mediaQuotaBytes = mediaQuotaBytes, mediaReserveBytes = mediaReserveBytes,
+        maxMediaBytes = maxMediaBytes, maxPostBytes = maxPostBytes, mediaQuotaBytes = mediaQuotaBytes, mediaReserveBytes = mediaReserveBytes,
     )
 
     fun fresh(migrate: Boolean = true): Db {

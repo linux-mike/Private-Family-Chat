@@ -31,6 +31,8 @@ private val log = LoggerFactory.getLogger("familychat")
 
 fun Application.familyChat(deps: Deps) {
     install(ContentNegotiation) { json(WireJson) }
+    // A download that broke off goes on where it stopped instead of beginning again.
+    install(io.ktor.server.plugins.partialcontent.PartialContent)
     install(WebSockets) {
         pingPeriod = 50.seconds
         timeout = 90.seconds

@@ -83,25 +83,80 @@ class ServerApi(
         }
     }
 
-    /**
-     * Streams an encrypted file into [to]. Stops with [MediaRejectedException] as soon as the server sends more than
-     * [maxBytes], so a wrong or hostile answer cannot fill the phone.
-     */
-    suspend fun downloadMedia(id: String, to: File, maxBytes: Long) = withContext(Dispatchers.IO) {
-        val req = authed(Request.Builder().url("$base/v1/media/${enc(id)}").get())
-        client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) throw failure(resp.code, resp.body.bytes())
-            if (resp.body.contentLength() > maxBytes) throw MediaRejectedException("the server's file is larger than announced")
-            resp.body.byteStream().use { input ->
-                to.outputStream().use { out ->
+    // ---- large files: up in pieces ----
+
+    /** Begins a file of [size] encrypted bytes that goes up in pieces. */
+    suspend fun beginUpload(size: Long, readers: Int = 1): app.familychat.protocol.UploadState =
+        call("POST", "/v1/media/uploads", body(app.familychat.protocol.UploadStart(size, readers.coerceAtLeast(1))))
+
+    /** How much of an upload the server has. Fails with status 404 if it knows none by this id (any more). */
+    suspend fun uploadState(id: String): app.familychat.protocol.UploadState = call("GET", "/v1/media/uploads/${enc(id)}")
+
+    /** Sends [length] bytes of [file] from [offset] on. Fails with status 409 if the server's copy ends somewhere else. */
+    suspend fun uploadPiece(id: String, file: File, offset: Long, length: Int): app.familychat.protocol.UploadState {
+        val piece = object : RequestBody() {
+            override fun contentType() = "application/octet-stream".toMediaType()
+            override fun contentLength() = length.toLong()
+            override fun writeTo(sink: okio.BufferedSink) {
+                java.io.RandomAccessFile(file, "r").use { f ->
+                    f.seek(offset)
                     val buf = ByteArray(64 * 1024)
-                    var total = 0L
+                    var left = length
+                    while (left > 0) {
+                        val n = f.read(buf, 0, minOf(buf.size, left))
+                        if (n < 0) throw IOException("the file is shorter than it was")
+                        sink.write(buf, 0, n)
+                        left -= n
+                    }
+                }
+            }
+        }
+        return call("PUT", "/v1/media/uploads/${enc(id)}", piece, headers = mapOf("X-Fc-Offset" to offset.toString()))
+    }
+
+    /** Turns a complete upload into a stored file and returns the id to put into the message. */
+    suspend fun finishUpload(id: String): String =
+        call<app.familychat.protocol.MediaStored>("POST", "/v1/media/uploads/${enc(id)}/finish", ByteArray(0).toRequestBody(null)).id
+
+    suspend fun cancelUpload(id: String) { raw("DELETE", "/v1/media/uploads/${enc(id)}") }
+
+    /**
+     * Streams an encrypted file into [to]. If [to] already holds the beginning of it, only the rest is fetched.
+     * Stops with [MediaRejectedException] as soon as there would be more than [maxBytes], so a wrong or hostile answer
+     * cannot fill the phone. [onProgress] hears how many bytes are there.
+     */
+    suspend fun downloadMedia(id: String, to: File, maxBytes: Long, onProgress: (Long) -> Unit = {}) = withContext(Dispatchers.IO) {
+        val have = if (to.isFile) to.length() else 0L
+        if (have > maxBytes) throw MediaRejectedException("the part kept is larger than the file can be")
+        val req = authed(Request.Builder().url("$base/v1/media/${enc(id)}").get().apply { if (have > 0) header("Range", "bytes=$have-") })
+        client.newCall(req).execute().use { resp ->
+            if (resp.code == 416 && have > 0) {
+                // Nothing lies beyond what is here: either all of it is here already, or the part kept belongs to something else.
+                val total = resp.header("Content-Range")?.substringAfter('/', "")?.toLongOrNull()
+                resp.body.close()
+                if (total == have) return@withContext
+                to.delete()
+                throw IOException("the part kept does not fit the server's file")
+            }
+            if (!resp.isSuccessful) throw failure(resp.code, resp.body.bytes())
+            val rest = resp.code == 206 && have > 0
+            if (rest) {
+                // "bytes 1000-2999/3000": what comes must begin exactly where the part kept ends.
+                val from = resp.header("Content-Range")?.substringAfter("bytes ", "")?.substringBefore('-')?.trim()?.toLongOrNull()
+                if (from != have) { resp.body.close(); to.delete(); throw IOException("the server sent another part than asked for") }
+            }
+            var total = if (rest) have else 0L
+            if (total + resp.body.contentLength().coerceAtLeast(0) > maxBytes) throw MediaRejectedException("the server's file is larger than announced")
+            resp.body.byteStream().use { input ->
+                java.io.FileOutputStream(to, rest).use { out ->
+                    val buf = ByteArray(64 * 1024)
                     while (true) {
                         val n = input.read(buf)
                         if (n < 0) break
                         total += n
                         if (total > maxBytes) throw MediaRejectedException("the server's file is larger than announced")
                         out.write(buf, 0, n)
+                        onProgress(total)
                     }
                 }
             }
@@ -154,8 +209,8 @@ class ServerApi(
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
     private inline fun <reified T> body(v: T): RequestBody = WireJson.encodeToString(v).toRequestBody(json)
 
-    private suspend inline fun <reified T> call(method: String, path: String, body: RequestBody? = null, using: OkHttpClient = client): T {
-        val bytes = raw(method, path, body, using)
+    private suspend inline fun <reified T> call(method: String, path: String, body: RequestBody? = null, using: OkHttpClient = client, headers: Map<String, String> = emptyMap()): T {
+        val bytes = raw(method, path, body, using, headers)
         return try {
             WireJson.decodeFromString<T>(String(bytes, Charsets.UTF_8))
         } catch (e: kotlinx.serialization.SerializationException) {
@@ -163,8 +218,9 @@ class ServerApi(
         }
     }
 
-    private suspend fun raw(method: String, path: String, body: RequestBody? = null, using: OkHttpClient = client): ByteArray = withContext(Dispatchers.IO) {
+    private suspend fun raw(method: String, path: String, body: RequestBody? = null, using: OkHttpClient = client, headers: Map<String, String> = emptyMap()): ByteArray = withContext(Dispatchers.IO) {
         val req = Request.Builder().url(base + path).method(method, body).apply {
+            headers.forEach { (k, v) -> header(k, v) }
             tokenProvider()?.let { header("Authorization", "Bearer $it") }
         }.build()
         using.newCall(req).execute().use { resp ->

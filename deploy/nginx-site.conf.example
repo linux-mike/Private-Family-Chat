@@ -41,7 +41,8 @@ server {
         proxy_buffering off;
         proxy_pass http://127.0.0.1:3920;
     }
-    # Encrypted files in transit: up to 110 MB each, passed straight through instead of being written to nginx's disk first.
+    # Encrypted files in transit, passed straight through instead of being written to nginx's disk first. One request
+    # carries at most 110 MB; larger files (up to 2 GB) arrive in pieces of 4 MB and need nothing changed here.
     location /v1/media {
         client_max_body_size 116m;
         proxy_request_buffering off;

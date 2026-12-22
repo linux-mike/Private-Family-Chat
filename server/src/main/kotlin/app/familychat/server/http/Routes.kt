@@ -19,6 +19,11 @@ import app.familychat.protocol.SignedPublicPreKey
 import app.familychat.protocol.unb64
 import app.familychat.server.Deps
 import app.familychat.server.repo.MediaBusyException
+import app.familychat.server.repo.MediaIncompleteException
+import app.familychat.server.repo.MediaUploadMissingException
+import app.familychat.server.repo.MediaWrongOffsetException
+import app.familychat.protocol.UploadStart
+import app.familychat.protocol.UploadState
 import app.familychat.server.repo.MediaQuotaException
 import app.familychat.server.repo.MediaStorageFullException
 import app.familychat.server.repo.MediaTooLargeException
@@ -209,7 +214,7 @@ fun Route.apiRoutes(deps: Deps) {
         val tooLarge = ApiException(HttpStatusCode.PayloadTooLarge, "too_large", "file is too large")
         val length = call.request.contentLength()
             ?: throw ApiException(HttpStatusCode.LengthRequired, "length_required", "the upload must state its size")
-        if (length > deps.config.maxMediaBytes) throw tooLarge
+        if (length > minOf(deps.config.maxMediaBytes, deps.config.maxPostBytes)) throw tooLarge
         // How many people will fetch the file (a group message): it is kept until that many have confirmed.
         val readers = call.request.headers["X-Fc-Readers"]?.let { h ->
             h.toIntOrNull()?.takeIf { it in 1..MAX_GROUP_MEMBERS } ?: throw ApiException(HttpStatusCode.BadRequest, "bad_readers", "the reader count must be 1 to $MAX_GROUP_MEMBERS")
@@ -227,6 +232,62 @@ fun Route.apiRoutes(deps: Deps) {
             throw ApiException(HttpStatusCode.InsufficientStorage, "storage_full", "the server cannot take files right now; try again later")
         }
         call.respond(MediaStored(id.toString()))
+    }
+
+    // A large file in pieces: begin, send piece after piece at the place the server names, finish. A connection that
+    // drops costs one piece; the phone asks how much arrived and goes on from there.
+    fun uploadFailure(e: Exception): ApiException? = when (e) {
+        is MediaTooLargeException -> ApiException(HttpStatusCode.PayloadTooLarge, "too_large", "file is too large")
+        is MediaQuotaException -> ApiException(HttpStatusCode.PayloadTooLarge, "quota_exceeded", "your storage allowance is used up; it frees itself as files are delivered")
+        is MediaBusyException -> ApiException(HttpStatusCode.TooManyRequests, "too_many_uploads", "too many unfinished uploads; try again later")
+        is MediaStorageFullException -> ApiException(HttpStatusCode.InsufficientStorage, "storage_full", "the server cannot take files right now; try again later")
+        is MediaUploadMissingException -> ApiException(HttpStatusCode.NotFound, "not_found", "not found")
+        is MediaWrongOffsetException -> ApiException(HttpStatusCode.Conflict, "wrong_offset", "the file continues at byte ${e.received}")
+        is MediaIncompleteException -> ApiException(HttpStatusCode.Conflict, "incomplete", "the file is not all there yet")
+        else -> null
+    }
+    suspend fun <T> upload(block: () -> T): T = try { io(block) } catch (e: Exception) { throw uploadFailure(e) ?: e }
+
+    post("/v1/media/uploads") {
+        val me = call.requireDevice(deps)
+        // This request shares its address, and with it the proxy's generous size limit, with the files themselves.
+        if ((call.request.contentLength() ?: Long.MAX_VALUE) > 1024) throw ApiException(HttpStatusCode.PayloadTooLarge, "too_large", "this request is a few bytes")
+        val req = call.receive<UploadStart>()
+        if (req.size <= 0) badRequest("a file has at least one byte")
+        if (req.readers !in 1..MAX_GROUP_MEMBERS) throw ApiException(HttpStatusCode.BadRequest, "bad_readers", "the reader count must be 1 to $MAX_GROUP_MEMBERS")
+        val id = upload { deps.media.begin(me.userId, req.size, req.readers) }
+        call.respond(UploadState(id.toString(), 0))
+    }
+
+    get("/v1/media/uploads/{id}") {
+        val me = call.requireDevice(deps)
+        val id = uuidOrNull(call.parameters["id"]) ?: notFound()
+        val received = io { deps.media.received(me.userId, id) } ?: notFound()
+        call.respond(UploadState(id.toString(), received))
+    }
+
+    put("/v1/media/uploads/{id}") {
+        val me = call.requireDevice(deps)
+        val id = uuidOrNull(call.parameters["id"]) ?: notFound()
+        val offset = call.request.headers["X-Fc-Offset"]?.toLongOrNull()?.takeIf { it >= 0 } ?: badRequest("the piece must say where it begins")
+        val length = call.request.contentLength()
+            ?: throw ApiException(HttpStatusCode.LengthRequired, "length_required", "the piece must state its size")
+        if (length > deps.config.maxPostBytes) throw ApiException(HttpStatusCode.PayloadTooLarge, "too_large", "the piece is too large")
+        val input = call.receiveChannel().toInputStream()
+        val received = upload { deps.media.append(me.userId, id, offset, input, length) }
+        call.respond(UploadState(id.toString(), received))
+    }
+
+    post("/v1/media/uploads/{id}/finish") {
+        val me = call.requireDevice(deps)
+        val id = uuidOrNull(call.parameters["id"]) ?: notFound()
+        call.respond(MediaStored(upload { deps.media.finish(me.userId, id) }.toString()))
+    }
+
+    delete("/v1/media/uploads/{id}") {
+        val me = call.requireDevice(deps)
+        uuidOrNull(call.parameters["id"])?.let { id -> io { deps.media.cancel(me.userId, id) } }
+        call.respond(buildJsonObject { put("ok", true) })
     }
 
     get("/v1/media/{id}") {

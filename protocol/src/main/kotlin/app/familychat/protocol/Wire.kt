@@ -17,9 +17,13 @@ const val MAX_DISPLAY_NAME = 50
 const val MAX_ABOUT = 140
 const val MAX_AVATAR_BYTES = 1024 * 1024
 /** Largest file a person can send. */
-const val MAX_ATTACHMENT_BYTES = 100L * 1024 * 1024
+const val MAX_ATTACHMENT_BYTES = 2L * 1024 * 1024 * 1024
 /** Largest encrypted file the server stores (the file plus padding and overhead). */
-const val MAX_MEDIA_BLOB_BYTES = 110L * 1024 * 1024
+const val MAX_MEDIA_BLOB_BYTES = 2304L * 1024 * 1024
+/** The most one request may carry. Larger files go up in pieces, since 0.9.4. */
+const val MAX_POST_BYTES = 110L * 1024 * 1024
+/** The size of the pieces in which the app sends a file that does not go up in one request. */
+const val UPLOAD_PIECE_BYTES = 4 * 1024 * 1024
 const val MAX_PREVIEW_BYTES = 6 * 1024
 const val MAX_FILE_NAME = 255
 const val MAX_GROUP_MEMBERS = 256

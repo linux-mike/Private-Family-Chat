@@ -81,7 +81,7 @@ makes up on the spot. They never leave the machine and you never need to type th
 | `FC_HOST_PORT` | The port on `127.0.0.1` that nginx passes requests to (3920) |
 | `FC_TURN_SECRET` | Shared by server and call relay (random) |
 | `FC_TURN_HOST` | The public IPv4 address phones reach the call relay at (found from your web address) |
-| `FC_MEDIA_QUOTA_BYTES` | Optional: how much one member may have waiting on the server (default 2 GB) |
+| `FC_MEDIA_QUOTA_BYTES` | Optional: how much one member may have waiting on the server, uploads on their way included (default 5 GB) |
 
 **The database needs no setting up by hand.** Postgres creates it on first start from the three `FC_DB_…` settings,
 and the server creates and updates its tables by itself each time it starts. The data lives in the Docker volume
@@ -264,7 +264,10 @@ docker compose --profile echo up -d echo                    # "Echo", a test con
 recipient's phone has fetched them (30 days at most), and only in encrypted form. The lasting copy of every chat is
 on the phones. Photos are shrunk to 1600 px, videos to 720p and voice messages recorded at 24 kbit/s before
 sending, so little space is needed (with the "HD" switch, chosen for each sending, photos go up to 3200 px and
-videos up to 1080p; round video notes are 480 px); one file may be at most 100 MB.
+videos up to 1080p; round video notes are 480 px). One file may be at most 2 GB; a large file goes up in pieces
+of 4 MB, so a connection that drops costs one piece, and a download that broke off fetches only the rest. Which
+files a phone loads by itself — per kind of connection: mobile data, Wi-Fi, roaming — is set in the app's settings;
+files over 100 MB always wait for a tap.
 
 **Backing up the server** saves the member list, so that nobody has to be invited again after a disk failure. It
 does not contain anyone's chats:

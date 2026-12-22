@@ -24,6 +24,9 @@ import app.familychat.android.data.PresenceSetting
 import app.familychat.core.presence.Seen
 import app.familychat.android.media.linkThumbnail
 import app.familychat.android.data.LinkPreviewSetting
+import app.familychat.android.data.AutoDownloadSetting
+import app.familychat.android.media.networkKind
+import app.familychat.core.media.downloadsByItself
 import app.familychat.core.net.PreviewFetcher
 import app.familychat.protocol.LinkPreview
 import app.familychat.android.data.ScheduledStore
@@ -161,6 +164,9 @@ class AppContainer(private val app: Application) {
         show = { showUpdateNotification(app, it) }, hide = { hideUpdateNotification(app) })
     val files = MediaFiles(app)
     val linkPreviews = LinkPreviewSetting(app.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE))
+    val autoDownload = AutoDownloadSetting(app.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE))
+    /** How far the file transfers running right now are, 0 to 1, by direction and message ("o" or "i" + id). */
+    val transferProgress = MutableStateFlow<Map<String, Float>>(emptyMap())
     val presenceSetting = PresenceSetting(app.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE))
     /** What is known about the person whose chat is open: online, or when last seen. By user id. */
     val seen = MutableStateFlow<Map<String, Seen>>(emptyMap())
@@ -244,7 +250,10 @@ class AppContainer(private val app: Application) {
         val crypto = CryptoEngine(signal, self)
         val connection = ChatConnection(BuildConfig.SERVER_URL, { accounts.cachedToken() }, scope)
         val engine = MessageEngine(self, api, connection, crypto, signal, messages, scope, preKeyIds = { n -> accounts.reservePreKeyIds(n) },
-            mediaDir = files.received, tempDir = files.transfer, groups = groups)
+            mediaDir = files.received, tempDir = files.transfer, transferDir = files.resumable, groups = groups,
+            autoDownload = { a ->
+                downloadsByItself(a.kind, a.round, a.mime, a.size, networkKind(app), autoDownload.rules.value)
+            })
         val scheduler = Scheduler(scheduled, System::currentTimeMillis, wasSent = { id -> messages.hasOutgoing(id) },
             // nothing is written to someone who is blocked, also not what was set for later before
             send = { m -> m.peerUserId !in chatPrefs.blockedNow() && sendOrRefuse { engine.sendText(m.peerUserId, m.body, id = m.id) } })
@@ -257,6 +266,7 @@ class AppContainer(private val app: Application) {
             scope.launch(Dispatchers.Main) { ProcessLifecycleOwner.get().lifecycle.let { it.removeObserver(openWatcher); it.addObserver(openWatcher) } },
             scope.launch { scheduler.run(onNext = { at -> ScheduledReceiver.arm(app, at) }) },
             scope.launch { engine.events.collect { e -> runCatching { onEvent(e) } } },
+            scope.launch { engine.progress.collect { transferProgress.value = it } },
             scope.launch {
                 connection.state.collect { s ->
                     connState.value = s

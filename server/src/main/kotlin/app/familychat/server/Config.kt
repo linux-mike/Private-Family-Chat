@@ -12,8 +12,10 @@ data class Config(
     /** Where encrypted media files are kept. The default suits tests; the container sets FC_MEDIA_DIR to its volume. */
     val mediaDir: String = java.io.File(System.getProperty("java.io.tmpdir"), "familychat-media").path,
     val maxMediaBytes: Long = app.familychat.protocol.MAX_MEDIA_BLOB_BYTES,
-    /** How much one member may have stored at a time (files disappear after [mediaTtlDays]). */
-    val mediaQuotaBytes: Long = 2L * 1024 * 1024 * 1024,
+    /** The most one request may carry, a whole small file or a piece of a large one. The web server in front allows a little more. */
+    val maxPostBytes: Long = app.familychat.protocol.MAX_POST_BYTES,
+    /** How much one member may have stored at a time, uploads on their way included (files disappear after [mediaTtlDays]). */
+    val mediaQuotaBytes: Long = 5L * 1024 * 1024 * 1024,
     val mediaTtlDays: Int = 30,
     /** Uploads are refused while storing them would leave less than this much free on the disk that holds the files. */
     val mediaReserveBytes: Long = 2L * 1024 * 1024 * 1024,
@@ -39,7 +41,8 @@ data class Config(
                 port = env["FC_PORT"]?.toInt() ?: 8080,
                 mediaDir = env["FC_MEDIA_DIR"]?.takeIf { it.isNotBlank() } ?: "/data/media",
                 maxMediaBytes = env["FC_MEDIA_MAX_BYTES"]?.toLong() ?: app.familychat.protocol.MAX_MEDIA_BLOB_BYTES,
-                mediaQuotaBytes = env["FC_MEDIA_QUOTA_BYTES"]?.toLong() ?: 2L * 1024 * 1024 * 1024,
+                maxPostBytes = env["FC_MEDIA_POST_MAX_BYTES"]?.toLong() ?: app.familychat.protocol.MAX_POST_BYTES,
+                mediaQuotaBytes = env["FC_MEDIA_QUOTA_BYTES"]?.toLong() ?: 5L * 1024 * 1024 * 1024,
                 mediaReserveBytes = env["FC_MEDIA_RESERVE_BYTES"]?.toLong() ?: 2L * 1024 * 1024 * 1024,
                 turnHost = env["FC_TURN_HOST"]?.takeIf { it.isNotBlank() },
                 turnPort = env["FC_TURN_PORT"]?.takeIf { it.isNotBlank() }?.toInt() ?: 3479,

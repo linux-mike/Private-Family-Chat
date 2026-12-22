@@ -56,12 +56,13 @@ class RepoTest {
     @Test fun `a server from before media existed upgrades and keeps its members`() {
         val anna = join("Anna")
         // Put the database back to how the first release left it.
-        db.tx { c -> c.createStatement().use { it.execute("DROP TABLE blocks"); it.execute("DROP TABLE media_done"); it.execute("DROP TABLE media"); it.execute("ALTER TABLE users DROP COLUMN last_seen"); it.execute("DELETE FROM schema_version WHERE version >= 2") } }
+        db.tx { c -> c.createStatement().use { it.execute("DROP TABLE blocks"); it.execute("DROP TABLE media_uploads"); it.execute("DROP TABLE media_done"); it.execute("DROP TABLE media"); it.execute("ALTER TABLE users DROP COLUMN last_seen"); it.execute("DELETE FROM schema_version WHERE version >= 2") } }
         Migrations.run(db)
         assertEquals(anna.userId, users.byToken(anna.token)?.userId)
         assertEquals(0, db.tx { c -> c.createStatement().executeQuery("select count(*) from media").run { next(); getInt(1) } })
         assertEquals(0, db.tx { c -> c.createStatement().executeQuery("select count(*) from media_done").run { next(); getInt(1) } })
-        assertEquals(5, db.tx { c -> c.createStatement().executeQuery("select max(version) from schema_version").run { next(); getInt(1) } })
+        assertEquals(0, db.tx { c -> c.createStatement().executeQuery("select count(*) from media_uploads").run { next(); getInt(1) } })
+        assertEquals(6, db.tx { c -> c.createStatement().executeQuery("select max(version) from schema_version").run { next(); getInt(1) } })
         // and the newest column is there, empty
         assertEquals(emptyMap(), users.lastSeen(listOf(anna.userId)))
         assertEquals(emptyMap(), app.familychat.server.repo.Blocks(db).all())

@@ -19,6 +19,8 @@ class MediaFiles(context: Context) {
     val outgoing = File(context.filesDir, "media/out")
     /** Scratch space of the transfer engine. */
     val transfer = File(context.cacheDir, "transfer")
+    /** Large files on their way up or down, kept so that a transfer can go on where it stopped. */
+    val resumable = File(context.cacheDir, "transfers")
     /** Camera pictures and conversions in progress. */
     val scratch = File(context.cacheDir, "capture")
 

@@ -71,8 +71,22 @@ fun ChatMessage.fileState(): FileState {
     }
 }
 
+/**
+ * How far the file transfers running right now are, 0 to 1, by [pickKey]. A transfer not listed shows a turning
+ * ring without a number.
+ */
+val LocalTransferProgress = androidx.compose.runtime.compositionLocalOf<Map<String, Float>> { emptyMap() }
+
+/** The ring of a running transfer: filled as far as it is, or turning if that is not known. */
+@Composable
+private fun TransferRing(progress: Float?, size: androidx.compose.ui.unit.Dp, color: Color, stroke: androidx.compose.ui.unit.Dp) {
+    if (progress == null) CircularProgressIndicator(Modifier.size(size), color = color, strokeWidth = stroke)
+    else CircularProgressIndicator({ progress }, Modifier.size(size), color = color, strokeWidth = stroke, trackColor = color.copy(alpha = 0.25f))
+}
+
 @Composable
 fun failureText(a: MessageAttachment): String = stringResource(when (a.failure) {
+    TransferFailure.NO_SPACE -> R.string.media_no_space
     TransferFailure.EXPIRED -> R.string.media_expired
     TransferFailure.MISSING -> R.string.media_missing
     TransferFailure.TOO_LARGE -> R.string.media_too_large
@@ -113,6 +127,7 @@ fun Visual(m: ChatMessage, a: MessageAttachment, modifier: Modifier = Modifier, 
     val full by produceState<ImageBitmap?>(path?.let { c.cachedPicture(it, maxPx) }, path) { if (path != null && value == null) value = c.picture(path, video, maxPx) }
     val tiny = remember(a.preview) { a.preview?.let { c.preview(it) } }
     val scrim = Color.Black.copy(alpha = 0.55f)
+    val progress = LocalTransferProgress.current[m.pickKey()]
     Box(modifier.aspectRatio(ratio).clip(RoundedCornerShape(if (square) 0.dp else 12.dp)).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
         val shown = full ?: tiny
         if (shown != null) {
@@ -120,10 +135,13 @@ fun Visual(m: ChatMessage, a: MessageAttachment, modifier: Modifier = Modifier, 
                 filterQuality = if (full == null) FilterQuality.Low else FilterQuality.Medium)
         }
         when (state) {
-            FileState.WORKING -> Badge(scrim) { CircularProgressIndicator(Modifier.size(28.dp), color = Color.White, strokeWidth = 3.dp) }
+            FileState.WORKING -> Badge(scrim) { TransferRing(progress, 28.dp, Color.White, 3.dp) }
             FileState.WAITING -> Row(Modifier.clip(RoundedCornerShape(20.dp)).background(scrim).padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Filled.Download, stringResource(R.string.load), tint = Color.White, modifier = Modifier.size(20.dp))
-                if (!square) { Spacer(Modifier.width(6.dp)); Text(formatBytes(a.size), color = Color.White, style = MaterialTheme.typography.labelLarge) }
+                if (!square) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (a.failure == TransferFailure.NO_SPACE) stringResource(R.string.media_no_space) else formatBytes(a.size), color = Color.White, style = MaterialTheme.typography.labelLarge)
+                }
             }
             FileState.FAILED -> if (!m.outgoing || shown == null) Text(failureText(a), Modifier.clip(RoundedCornerShape(8.dp)).background(scrim).padding(8.dp),
                 color = Color.White, style = MaterialTheme.typography.labelMedium)
@@ -142,10 +160,10 @@ private fun Badge(color: Color, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun StateIcon(state: FileState, ready: ImageVector, readyLabel: String, fg: Color) {
+private fun StateIcon(state: FileState, ready: ImageVector, readyLabel: String, fg: Color, progress: Float? = null) {
     Box(Modifier.size(44.dp).clip(CircleShape).background(fg.copy(alpha = 0.16f)), contentAlignment = Alignment.Center) {
         when (state) {
-            FileState.WORKING -> CircularProgressIndicator(Modifier.size(22.dp), color = fg, strokeWidth = 2.5.dp)
+            FileState.WORKING -> TransferRing(progress, 22.dp, fg, 2.5.dp)
             FileState.WAITING -> Icon(Icons.Filled.Download, stringResource(R.string.load), tint = fg)
             FileState.FAILED -> Icon(Icons.Filled.ErrorOutline, null, tint = fg)
             FileState.READY -> Icon(ready, readyLabel, tint = fg)
@@ -183,15 +201,19 @@ fun Voice(m: ChatMessage, a: MessageAttachment, fg: Color, modifier: Modifier = 
 @Composable
 fun Document(m: ChatMessage, a: MessageAttachment, fg: Color, modifier: Modifier = Modifier) {
     val state = m.fileState()
+    val progress = LocalTransferProgress.current[m.pickKey()]
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        StateIcon(state, Icons.Filled.InsertDriveFile, stringResource(R.string.open), fg)
+        StateIcon(state, Icons.Filled.InsertDriveFile, stringResource(R.string.open), fg, progress)
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(a.fileName ?: stringResource(R.string.kind_file), color = fg, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(when (state) {
                 FileState.FAILED -> failureText(a)
-                FileState.WAITING -> stringResource(R.string.tap_to_load, formatBytes(a.size))
-                FileState.WORKING -> stringResource(if (m.outgoing) R.string.uploading else R.string.loading_media)
+                FileState.WAITING -> if (a.failure == TransferFailure.NO_SPACE) failureText(a) else stringResource(R.string.tap_to_load, formatBytes(a.size))
+                FileState.WORKING -> when {
+                    progress == null -> stringResource(if (m.outgoing) R.string.uploading else R.string.loading_media)
+                    else -> stringResource(if (m.outgoing) R.string.uploading_percent else R.string.loading_percent, (progress * 100).toInt())
+                }
                 FileState.READY -> formatBytes(a.size)
             }, color = fg.copy(alpha = 0.85f), style = MaterialTheme.typography.labelMedium)
         }
