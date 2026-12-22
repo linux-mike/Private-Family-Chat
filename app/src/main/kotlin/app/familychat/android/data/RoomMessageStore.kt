@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import app.familychat.protocol.Quote
+import app.familychat.protocol.Share
 import kotlinx.serialization.builtins.serializer
 import java.util.UUID
 
@@ -210,7 +211,9 @@ internal fun ChatMessage.toEntity(): MessageEntity =
     MessageEntity(id, peerUserId, outgoing, body, sentAt, serverTimestamp, status.name, kind.name, sender = senderUserId,
         replyTo = replyTo?.let { WireJson.encodeToString(Quote.serializer(), it) }, forwarded = forwarded, editedAt = editedAt, deleted = deleted,
         starred = starred, reactions = reactions.takeIf { it.isNotEmpty() }?.let { WireJson.encodeToString(REACTIONS, it) },
-        preview = preview?.let { WireJson.encodeToString(LinkPreview.serializer(), it) }, pinnedUntil = pinnedUntil, pinnedAt = pinnedAt).with(attachment)
+        preview = preview?.let { WireJson.encodeToString(LinkPreview.serializer(), it) }, pinnedUntil = pinnedUntil, pinnedAt = pinnedAt,
+        share = share?.let { WireJson.encodeToString(Share.serializer(), it) },
+        answers = answers.takeIf { it.isNotEmpty() }?.let { WireJson.encodeToString(REACTIONS, it) }).with(attachment)
 
 private val REACTIONS = MapSerializer(String.serializer(), String.serializer())
 
@@ -239,7 +242,9 @@ internal fun MessageEntity.toChatMessage() =
         editedAt = editedAt, deleted = deleted, starred = starred,
         reactions = reactions?.let { runCatching { WireJson.decodeFromString(REACTIONS, it) }.getOrNull() } ?: emptyMap(),
         preview = preview?.let { runCatching { WireJson.decodeFromString(LinkPreview.serializer(), it) }.getOrNull() },
-        pinnedUntil = pinnedUntil, pinnedAt = pinnedAt)
+        pinnedUntil = pinnedUntil, pinnedAt = pinnedAt,
+        share = share?.let { runCatching { WireJson.decodeFromString(Share.serializer(), it) }.getOrNull() },
+        answers = answers?.let { runCatching { WireJson.decodeFromString(REACTIONS, it) }.getOrNull() } ?: emptyMap())
 
 /** When one's own message was delivered and read. In a group: [members], one entry for everyone it went to. */
 data class MessageInfo(val deliveredAt: Long?, val readAt: Long?, val members: List<MemberReceipt>)

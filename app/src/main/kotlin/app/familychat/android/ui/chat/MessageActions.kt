@@ -166,7 +166,7 @@ const val FORWARD_LIMIT = 5
  * [onSend] gets the chosen chats in the order they were ticked.
  */
 @Composable
-fun ForwardDialog(onDismiss: () -> Unit, onSend: (List<String>) -> Unit) {
+fun ForwardDialog(onDismiss: () -> Unit, title: String? = null, without: Set<String> = emptySet(), onSend: (List<String>) -> Unit) {
     val c = container()
     val context = LocalContext.current
     val chats by c.messages.chats().collectAsStateWithLifecycle(initialValue = emptyList())
@@ -185,13 +185,13 @@ fun ForwardDialog(onDismiss: () -> Unit, onSend: (List<String>) -> Unit) {
         val seen = fromChats.map { it.id }.toSet()
         val restGroups = open.values.filter { it.chatId !in seen }.map { Target(it.chatId, it.name, 0, it.photo) }
         val restPeople = contacts.filter { it.userId !in seen && it.userId != selfId && it.userId !in blocked }.map { Target(it.userId, it.displayName, it.avatarVersion, null) }
-        fromChats + restGroups + restPeople
+        (fromChats + restGroups + restPeople).filter { it.id !in without }
     }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Scaffold(
             topBar = {
-                TopAppBar(title = { Text(stringResource(R.string.forward_to)) },
+                TopAppBar(title = { Text(title ?: stringResource(R.string.forward_to)) },
                     navigationIcon = { IconButton(onClick = onDismiss) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back)) } },
                     colors = brandBarColors())
             },

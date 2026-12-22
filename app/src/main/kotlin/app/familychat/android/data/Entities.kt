@@ -120,6 +120,10 @@ data class MessageEntity(
     val pinnedAt: Long? = null,
     /** Who reacted with what, as a JSON object (user id → emoji); null for none. */
     val reactions: String? = null,
+    /** A place, contact, poll or event the message carries (schema version 11), as JSON; null for none. */
+    val share: String? = null,
+    /** What people answered to a poll or an event, as a JSON object (user id → answer); null for none. */
+    val answers: String? = null,
 )
 
 /** A group as this phone knows it (mirrors core's `Group`; its members are in [GroupMemberEntity]). */

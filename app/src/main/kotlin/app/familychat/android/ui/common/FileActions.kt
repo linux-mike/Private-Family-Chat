@@ -95,6 +95,8 @@ val canSaveToGallery: Boolean get() = Build.VERSION.SDK_INT >= 29
 /** What the chat list and a notification say about a message: its text, or what kind of file it carries. */
 fun previewText(context: Context, m: ChatMessage): String {
     if (m.deleted) return context.getString(if (m.outgoing) R.string.deleted_by_you else R.string.deleted_message)
+    // a poll, an event, a contact or a place is named by the first line of its words: its mark and its title
+    if (m.share != null) return app.familychat.core.msg.firstLine(m.body)
     val att = m.attachment ?: return styled(m.body).text.replace('\n', ' ')
     val caption = styled(m.body).text.replace('\n', ' ').trim()
     return when (att.kind) {

@@ -2,6 +2,9 @@
 
 package app.familychat.android.ui.chat
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import app.familychat.protocol.ContactCard
+import app.familychat.protocol.Share
 import androidx.compose.material3.Checkbox
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.heightIn
@@ -268,6 +271,11 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
     var askDelete by remember { mutableStateOf(false) }
     var forwarding by remember { mutableStateOf<List<ChatMessage>?>(null) }
     var reactionsOf by remember { mutableStateOf<String?>(null) }
+    // a contact card, poll or event being made (SHARE_CONTACT, …), and the message whose votes, guests or calling off is on screen
+    var sharing by rememberSaveable { mutableStateOf<String?>(null) }
+    var votesOf by remember { mutableStateOf<String?>(null) }
+    var guestsOf by remember { mutableStateOf<String?>(null) }
+    var cancelling by remember { mutableStateOf<String?>(null) }
     var moreEmojiFor by remember { mutableStateOf<String?>(null) }
     var flash by remember { mutableStateOf<String?>(null) }
     var pickMenu by remember { mutableStateOf(false) }
@@ -311,6 +319,23 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
             a.kind == AttachmentKind.VOICE -> c.voicePlayer.toggle(path)
             a.kind == AttachmentKind.FILE -> if (!openFile(context, path, a.mime)) Toast.makeText(context, R.string.no_app_to_open, Toast.LENGTH_LONG).show()
             else -> onView(m)
+        }
+    }
+
+    fun shareAction(m: ChatMessage, a: ShareAction) {
+        val share = m.share ?: return
+        fun orSay(opened: Boolean) { if (!opened) Toast.makeText(context, R.string.no_app_to_open, Toast.LENGTH_LONG).show() }
+        when (a) {
+            is ShareAction.Vote -> if (canSend) scope.launch { c.vote(peerUserId, m.id, a.option) }
+            ShareAction.ShowVotes -> votesOf = m.pickKey()
+            is ShareAction.Rsvp -> if (canSend) scope.launch { c.rsvp(peerUserId, m.id, a.answer) }
+            ShareAction.ShowGuests -> guestsOf = m.pickKey()
+            ShareAction.AddToCalendar -> share.event?.let { orSay(addToCalendar(context, it)) }
+            ShareAction.CancelEvent -> if (canSend) cancelling = m.id
+            is ShareAction.Message -> onOpenChat(a.userId)
+            ShareAction.SaveContact -> share.contact?.let { orSay(saveContact(context, it)) }
+            is ShareAction.Dial -> orSay(dial(context, a.number))
+            is ShareAction.Mail -> orSay(mail(context, a.address))
         }
     }
 
@@ -490,6 +515,8 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
                                                 sender = m.senderUserId?.takeIf { isGroup && !m.outgoing && key in runs.first }?.let { id -> Sender(id, nameOf(id), people[id]?.avatarVersion ?: 0) },
                                                 endsRun = key in runs.second,
                                                 linksOpen = picked.isEmpty(),
+                                                knows = { id -> people[id]?.removed == false },
+                                                onShare = { a -> shareAction(m, a) }, canAnswer = canSend,
                                                 onTap = { if (picked.isNotEmpty()) toggle(m) else tap(m) },
                                                 onLongPress = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); toggle(m) },
                                                 onQuote = {
@@ -576,6 +603,7 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
                     takeCaption = { draft.trim().also { if (it.isNotEmpty()) { draft = ""; lastTypingSent = 0; c.setTyping(peerUserId, false) } } },
                     takeReply = { replyTo?.quote(selfId).also { replyKey = null } },
                     editing = changed != null,
+                    onShare = { sharing = it },
                     // a message for later is plain words: not while one is being changed or answered
                     onLater = if (changed == null && answered == null) ({ scheduling = true }) else null,
                     above = run {
@@ -619,6 +647,42 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
             // as in WhatsApp: passed on to one chat, that chat opens
             targets.singleOrNull()?.takeIf { it != peerUserId }?.let(onOpenChat)
         }
+    }
+    fun sendShare(share: Share) {
+        val quote = replyTo?.quote(selfId)
+        replyKey = null
+        scope.launch { c.sendShare(peerUserId, share, quote); listState.animateScrollToItem(0) }
+    }
+    var pickedCard by remember { mutableStateOf<ContactCard?>(null) }
+    val addressBook = rememberLauncherForActivityResult(PickPhone()) { uri ->
+        if (uri != null) { pickedCard = pickedContact(context, uri); if (pickedCard == null) Toast.makeText(context, R.string.contact_unreadable, Toast.LENGTH_LONG).show() }
+    }
+    pickedCard?.let { card -> ContactConfirmDialog(card, onDismiss = { pickedCard = null }) { pickedCard = null; sendShare(Share(contact = it)) } }
+    when (sharing) {
+        SHARE_POLL -> PollEditorDialog(onDismiss = { sharing = null }) { sharing = null; sendShare(Share(poll = it)) }
+        SHARE_EVENT -> EventEditorDialog(onDismiss = { sharing = null }) { sharing = null; sendShare(Share(event = it)) }
+        SHARE_CONTACT -> ContactSourceDialog(
+            remember(people, peerUserId) { people.values.filter { !it.removed && it.userId != selfId && it.userId != peerUserId }.sortedBy { it.displayName.lowercase() } },
+            onDismiss = { sharing = null },
+            onAddressBook = {
+                sharing = null
+                try { addressBook.launch(Unit) } catch (e: android.content.ActivityNotFoundException) { Toast.makeText(context, R.string.no_app_to_open, Toast.LENGTH_LONG).show() }
+            },
+            onMember = { sharing = null; sendShare(Share(contact = ContactCard(it.displayName, userId = it.userId))) })
+    }
+    votesOf?.let { key ->
+        val m = messages.firstOrNull { it.kind == MsgKind.TEXT && it.pickKey() == key }
+        val poll = m?.share?.poll
+        if (m == null || poll == null) votesOf = null else VotesDialog(poll, m.answers, ::nameOf) { votesOf = null }
+    }
+    guestsOf?.let { key ->
+        val m = messages.firstOrNull { it.kind == MsgKind.TEXT && it.pickKey() == key }
+        if (m?.share?.event == null) guestsOf = null else GuestsDialog(m.answers, ::nameOf) { guestsOf = null }
+    }
+    cancelling?.let { id ->
+        AlertDialog(onDismissRequest = { cancelling = null }, title = { Text(stringResource(R.string.event_cancel_title)) }, text = { Text(stringResource(R.string.event_cancel_body)) },
+            confirmButton = { TextButton({ cancelling = null; scope.launch { c.cancelEvent(peerUserId, id) } }) { Text(stringResource(R.string.event_cancel)) } },
+            dismissButton = { TextButton({ cancelling = null }) { Text(stringResource(R.string.event_cancel_keep)) } })
     }
     reactionsOf?.let { key ->
         val m = messages.firstOrNull { it.kind == MsgKind.TEXT && it.pickKey() == key }

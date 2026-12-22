@@ -128,6 +128,12 @@ class MigrationTest {
             val list = prefs.createList("Family", listOf("bob-id"))
             assertEquals(mapOf("bob-id" to setOf(list)), prefs.memberships().first())
             prefs.block("bob-id"); assertEquals(setOf("bob-id"), prefs.blockedNow())
+            // and places, contacts, polls and events (schema version 11): old messages carry none, new ones can
+            assertTrue(store.messages("bob-id").first().all { it.share == null && it.answers.isEmpty() })
+            assertTrue(store.insert(msg("m11").copy(share = app.familychat.protocol.Share(poll = app.familychat.protocol.Poll("q", listOf("a", "b"))))))
+            assertTrue(store.update("bob-id", false, "m11") { it.copy(answers = mapOf("bob-id" to "1")) })
+            assertEquals(mapOf("bob-id" to "1"), store.message("bob-id", false, "m11")!!.answers)
+            assertEquals(listOf("a", "b"), store.message("bob-id", false, "m11")!!.share!!.poll!!.options)
             // and messages set for a later time (schema version 7)
             val later = app.familychat.android.data.ScheduledStore(db)
             assertNull(later.next().first())

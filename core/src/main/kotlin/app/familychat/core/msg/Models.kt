@@ -4,6 +4,7 @@ import app.familychat.core.text.styled
 import app.familychat.protocol.LinkPreview
 import app.familychat.core.text.links
 import app.familychat.protocol.Quote
+import app.familychat.protocol.Share
 
 import app.familychat.protocol.Attachment
 import app.familychat.protocol.AttachmentKind
@@ -109,7 +110,17 @@ data class ChatMessage(
     val preview: LinkPreview? = null,
     /** Who reacted with what: user id → emoji. */
     val reactions: Map<String, String> = emptyMap(),
+    /** A place, contact, poll or event this message carries instead of words; [body] then says the same in plain text. */
+    val share: Share? = null,
+    /**
+     * What people answered to a poll or an event: user id → the answers chosen, by their place in the poll and
+     * joined by commas ([app.familychat.protocol.Content.Change.vote]), or whether they come to the event.
+     */
+    val answers: Map<String, String> = emptyMap(),
 )
+
+/** Whether this message shows where its sender is right now. */
+fun ChatMessage.live(now: Long): Boolean = !deleted && (share?.location?.liveUntil ?: 0) > now
 
 /** Who wrote [this], seen from the phone of [selfUserId]. */
 fun ChatMessage.author(selfUserId: String): String = if (outgoing) selfUserId else senderUserId ?: peerUserId

@@ -1,5 +1,7 @@
 package app.familychat.core.msg
 
+import app.familychat.protocol.Position
+import app.familychat.protocol.Share
 import app.familychat.core.presence.PresenceTracker
 import app.familychat.protocol.MAX_PIN_MS
 import app.familychat.protocol.LinkPreview
@@ -231,6 +233,101 @@ class MessageEngine(
     }
 
     /**
+     * Sends a place, a contact, a poll or an event. Its words ([shareWords]) go along for apps that do not know
+     * about shares. Like [sendText], the message is stored first and goes out now or later.
+     */
+    suspend fun sendShare(peerUserId: String, share: Share, replyTo: Quote? = null, forwarded: Boolean = false,
+                          id: String = UUID.randomUUID().toString()): ChatMessage {
+        val now = clock()
+        val clean = requireNotNull(share.sanitized(now)) { "nothing to share" }
+        val msg = ChatMessage(id, peerUserId, true, shareWords(clean), now, null, MsgStatus.PENDING,
+            replyTo = replyTo?.sanitized(), forwarded = forwarded, share = clean)
+        withContext(dispatcher) { queue(msg) }
+        return msg
+    }
+
+    /** This person's answer to a poll: the answers chosen, by their place in it. None takes the vote back. */
+    suspend fun vote(chatId: String, messageId: String, picked: Set<Int>) = withContext(dispatcher) {
+        val m = checkNotNull(store.find(chatId, messageId)) { "no such message" }
+        val poll = checkNotNull(m.share?.poll?.takeIf { !m.deleted }) { "not a poll" }
+        require(picked.all { it in poll.options.indices } && (poll.multiple || picked.size <= 1)) { "not an answer this poll allows" }
+        answer(chatId, m, Content.Change.VOTE, Content.Change.vote(picked))
+    }
+
+    /**
+     * This person tapped answer number [option] of a poll: chosen if it was not, taken back if it was; where only one
+     * answer is allowed it replaces the other. Taps are taken one after the other, each from what the one before left.
+     */
+    suspend fun toggleVote(chatId: String, messageId: String, option: Int) = withContext(dispatcher) {
+        answerLock.withLock {
+            val m = checkNotNull(store.find(chatId, messageId)) { "no such message" }
+            val poll = checkNotNull(m.share?.poll?.takeIf { !m.deleted }) { "not a poll" }
+            require(option in poll.options.indices) { "not an answer of this poll" }
+            answer(chatId, m, Content.Change.VOTE, Content.Change.vote(tapped(poll, chosen(poll, m.answers[self.userId]), option)))
+        }
+    }
+    private val answerLock = Mutex()
+
+    /** Whether this person comes to an event: one of [Content.Change.GOING], MAYBE, NOT_GOING, or empty to take the answer back. */
+    suspend fun rsvp(chatId: String, messageId: String, answer: String) = withContext(dispatcher) {
+        val m = checkNotNull(store.find(chatId, messageId)) { "no such message" }
+        val event = checkNotNull(m.share?.event?.takeIf { !m.deleted }) { "not an event" }
+        check(!event.cancelled) { "the event is off" }
+        require(Content.Change("x", "x", Content.Change.RSVP, answer, 0).sanitized() != null) { "not an answer to an event" }
+        answer(chatId, m, Content.Change.RSVP, answer)
+    }
+
+    private suspend fun answer(chatId: String, m: ChatMessage, kind: String, value: String) {
+        val me = self.userId
+        store.update(chatId, m.outgoing, m.id) { it.copy(answers = if (value.isEmpty()) it.answers - me else it.answers + (me to value)) }
+        _events.emit(EngineEvent.MessageChanged(chatId, m.id))
+        queueChange(chatId, m.id, kind, value, clock())
+    }
+
+    /** Calls off an event this person wrote. */
+    suspend fun cancelEvent(chatId: String, messageId: String) = withContext(dispatcher) {
+        val m = checkNotNull(store.message(chatId, true, messageId)) { "not a message of yours" }
+        val event = checkNotNull(m.share?.event?.takeIf { !m.deleted }) { "not an event" }
+        if (event.cancelled) return@withContext
+        store.update(chatId, true, messageId) { it.copy(share = Share(event = event.copy(cancelled = true))) }
+        _events.emit(EngineEvent.MessageChanged(chatId, messageId))
+        queueChange(chatId, messageId, Content.Change.CANCEL, "", clock())
+    }
+
+    /**
+     * Where the writer of a live place is now; null ends the sharing. A position goes out at once or not at all —
+     * an old one is worth nothing later — and the answer says whether it went out. The end is told reliably.
+     */
+    suspend fun moved(chatId: String, messageId: String, position: Position?): Boolean = withContext(dispatcher) {
+        val m = checkNotNull(store.message(chatId, true, messageId)) { "not a message of yours" }
+        val place = checkNotNull(m.share?.location?.takeIf { it.liveUntil != null && !m.deleted }) { "not a live place" }
+        val until = place.liveUntil ?: 0
+        val now = clock()
+        if (position == null) {
+            if (until > now) {
+                store.update(chatId, true, messageId) { it.copy(share = Share(location = place.copy(liveUntil = now))) }
+                _events.emit(EngineEvent.MessageChanged(chatId, messageId))
+            }
+            queueChange(chatId, messageId, Content.Change.MOVED, "", now)
+            return@withContext true
+        }
+        require(position.valid()) { "not a place on the globe" }
+        if (now >= until || connection.state.value != ConnState.CONNECTED) return@withContext false
+        val recipients = groupIdOf(chatId)?.let { id -> groups.group(id)?.takeIf { it.has(self.userId) }?.members?.map { it.userId }?.minus(self.userId) ?: return@withContext false }
+            ?: listOf(chatId)
+        store.update(chatId, true, messageId) { it.copy(share = Share(location = place.copy(lat = position.lat, lon = position.lon, accuracy = position.accuracy, at = now))) }
+        _events.emit(EngineEvent.MessageChanged(chatId, messageId))
+        var sent = false
+        for (to in recipients) {
+            val c = Content.Change(UUID.randomUUID().toString(), messageId, Content.Change.MOVED, Content.Change.moved(position), now, groupIdOf(chatId))
+            sendLock.withLock {
+                try { if (sendEncrypted(to, c, "p:${c.id}")) sent = true } catch (e: ApiCallException) { } catch (e: IOException) { }
+            }
+        }
+        sent
+    }
+
+    /**
      * Sends [file] with an optional [caption]. The file must stay where it is: it is what the chat shows for this message.
      * Like [sendText], the message is stored first and goes out now or later.
      */
@@ -286,6 +383,7 @@ class MessageEngine(
         val m = checkNotNull(store.message(chatId, true, messageId)) { "not a message of yours" }
         require(body.isNotEmpty() || m.attachment != null) { "a message needs words" }
         check(m.kind == MsgKind.TEXT && !m.deleted) { "nothing to edit" }
+        check(m.share == null) { "a share has no words to edit" }
         val at = clock()
         check(at - m.sentAt <= editWindowMs) { "too late to edit" }
         store.update(chatId, true, messageId) { it.copy(body = body, editedAt = at) }
@@ -365,7 +463,7 @@ class MessageEngine(
         queue(ChatMessage(c.id, chatId, true, c.toJson(), at, null, MsgStatus.PENDING, MsgKind.CHANGE))
     }
 
-    private fun ChatMessage.asDeleted() = copy(body = "", attachment = null, replyTo = null, preview = null, pinnedUntil = null, reactions = emptyMap(), deleted = true, editedAt = null, starred = false)
+    private fun ChatMessage.asDeleted() = copy(body = "", attachment = null, replyTo = null, preview = null, pinnedUntil = null, reactions = emptyMap(), deleted = true, editedAt = null, starred = false, share = null, answers = emptyMap())
 
     /** Fetches the file of a received message. Does nothing if it is already here or being fetched. */
     suspend fun download(peerUserId: String, messageId: String) = withContext(dispatcher) {
@@ -510,6 +608,27 @@ class MessageEngine(
         }
     }
 
+    /** Changes to messages that are not here yet: see [onChange]. Kept in memory only, few, and not for long. */
+    private class Kept(val senderId: String, val change: Content.Change, val serverTimestamp: Long, val at: Long)
+    private val keptChanges = ArrayDeque<Kept>()
+
+    private fun keepForLater(senderId: String, change: Content.Change, serverTimestamp: Long) {
+        val now = monotonicMs()
+        keptChanges.removeAll { now - it.at > EARLY_KEPT_MS }
+        if (keptChanges.size >= EARLY_KEPT) keptChanges.removeFirst()
+        keptChanges.addLast(Kept(senderId, change, serverTimestamp, now))
+    }
+
+    /** The message [messageId] has arrived: what was said about it before is applied now, in the order it came. */
+    private suspend fun applyKept(messageId: String) {
+        if (keptChanges.isEmpty()) return
+        val due = keptChanges.filter { it.change.messageId == messageId }
+        if (due.isEmpty()) return
+        keptChanges.removeAll(due)
+        val now = monotonicMs()
+        for (k in due) if (now - k.at <= EARLY_KEPT_MS) onChange(k.senderId, k.change, k.serverTimestamp, kept = true)
+    }
+
     /** Messages from people this phone does not yet know as members: see [onGroupText]. Kept in memory only, and few. */
     private class Early(val groupId: String, val senderId: String, val content: Content.Text, val serverTimestamp: Long, val at: Long)
     private val early = ArrayDeque<Early>()
@@ -625,7 +744,7 @@ class MessageEngine(
     /** What goes over the wire for a stored outgoing message. */
     private fun contentOf(msg: ChatMessage): Content =
         if (msg.kind == MsgKind.GROUP_NOTE || msg.kind == MsgKind.CHANGE) contentFromJson(msg.body)
-        else Content.Text(msg.id, msg.body, msg.sentAt, msg.attachment?.toWire(), groupIdOf(msg.peerUserId), msg.replyTo, msg.forwarded, msg.preview)
+        else Content.Text(msg.id, msg.body, msg.sentAt, msg.attachment?.toWire(), groupIdOf(msg.peerUserId), msg.replyTo, msg.forwarded, msg.preview, msg.share)
 
     /** Sends one copy to [toUserId]: the peer, or one member of the group. */
     private suspend fun transmitNow(msg: ChatMessage, clientMsgId: String, toUserId: String) = sendLock.withLock {
@@ -975,7 +1094,9 @@ class MessageEngine(
     /** [chatId] is the sender for a one-to-one message, or the group's chat. */
     private suspend fun onText(chatId: String, peerId: String, c: Content.Text, serverTimestamp: Long, announce: Boolean = true) {
         if (c.id.isEmpty() || c.id.length > MAX_ID_CHARS || c.body.length > MAX_BODY_CHARS) return
-        if (c.body.isEmpty() && c.attachment == null) {
+        // What it carries besides words, as far as it can be trusted. If nothing can, the words stand for it.
+        val share = c.share?.sanitized(serverTimestamp)
+        if (c.body.isEmpty() && c.attachment == null && share == null) {
             // Nothing to show, and nothing the app could pass on or answer. Confirmed, so that it is not sent again.
             store.enqueueReceipt(peerId, ReceiptKind.DELIVERED, listOf(c.id)); return
         }
@@ -986,13 +1107,18 @@ class MessageEngine(
         }
         // A file that cannot be used, with no words either, leaves nothing to show but "could not be read".
         val kind = if (c.attachment != null && attachment == null && c.body.isEmpty()) MsgKind.UNDECRYPTABLE else MsgKind.TEXT
-        val msg = ChatMessage(c.id, chatId, false, c.body, c.sentAt, serverTimestamp,
+        // The words beside a share are written here, from the share itself: they then say what the card says (the
+        // sender wrote both, and need not have written the same), with the times of an event on this phone's clock.
+        val shown = share?.takeIf { kind == MsgKind.TEXT && attachment == null }
+        val msg = ChatMessage(c.id, chatId, false, shown?.let { shareWords(it) } ?: c.body, c.sentAt, serverTimestamp,
             if (kind == MsgKind.TEXT) MsgStatus.RECEIVED else MsgStatus.RECEIVED_READ, kind, attachment,
             senderUserId = peerId.takeIf { chatId != peerId },
             replyTo = c.replyTo?.sanitized()?.takeIf { kind == MsgKind.TEXT }?.let { checkedQuote(chatId, peerId, it) }, forwarded = c.forwarded,
-            preview = c.preview?.sanitized()?.takeIf { kind == MsgKind.TEXT }).let { it.copy(preview = it.shownPreview()) }   // only for an address that is in the words
+            preview = c.preview?.sanitized()?.takeIf { kind == MsgKind.TEXT && share == null },
+            share = shown).let { it.copy(preview = it.shownPreview()) }   // only for an address that is in the words
         if (store.insert(msg)) {
             if (announce) _events.emit(EngineEvent.MessageReceived(msg))
+            applyKept(c.id)
             if (attachment != null && autoDownload(attachment)) startDownload(chatId, c.id)   // never in the way of the next message
         }
         // Confirm delivery even for a duplicate: the first confirmation may be what got lost.
@@ -1031,17 +1157,21 @@ class MessageEngine(
      * Someone reacted to a message, pinned it, or says that a message was edited or deleted. Anyone in the chat may
      * react and pin; only its writer may change or delete a message, and only for as long as the app lets them.
      */
-    private suspend fun onChange(senderId: String, raw: Content.Change, serverTimestamp: Long) {
-        // Confirm receipt whatever comes of it: the sender's phone then stops repeating it.
-        if (raw.id.isNotEmpty() && raw.id.length <= MAX_ID_CHARS) store.enqueueReceipt(senderId, ReceiptKind.DELIVERED, listOf(raw.id))
+    private suspend fun onChange(senderId: String, raw: Content.Change, serverTimestamp: Long, kept: Boolean = false) {
+        // Confirm receipt whatever comes of it: the sender's phone then stops repeating it. (A position is never
+        // repeated, and there may be thousands of them: no answer to those.)
+        val position = raw.kind == Content.Change.MOVED && raw.value.isNotEmpty()
+        if (!kept && !position && raw.id.isNotEmpty() && raw.id.length <= MAX_ID_CHARS) store.enqueueReceipt(senderId, ReceiptKind.DELIVERED, listOf(raw.id))
         val c = raw.sanitized() ?: return
         val groupId = c.groupId
         val chatId = if (groupId == null) senderId else {
-            val g = groups.group(groupId) ?: return
+            val g = groups.group(groupId) ?: run { if (!kept && !position) keepForLater(senderId, raw, serverTimestamp); return }
             if (!g.has(self.userId) || !g.has(senderId)) return
             g.chatId
         }
-        val m = store.find(chatId, c.messageId) ?: return
+        // The message it is about may still be on its way: another phone's answer can overtake it, and it has been
+        // confirmed, so it will not be sent again. It is kept and counted when the message comes.
+        val m = store.find(chatId, c.messageId) ?: run { if (!kept && !position) keepForLater(senderId, raw, serverTimestamp); return }
         if (m.kind != MsgKind.TEXT || m.deleted) return
         val byWriter = m.author(self.userId) == senderId
         // The time in the change was written by the sender's phone. What the server saw cannot be made up: a change
@@ -1052,7 +1182,7 @@ class MessageEngine(
             Content.Change.REACT ->
                 store.update(chatId, m.outgoing, m.id) { it.copy(reactions = if (c.value.isEmpty()) it.reactions - senderId else it.reactions + (senderId to c.value)) }
             Content.Change.EDIT -> {
-                if (!byWriter || c.value.length > MAX_BODY_CHARS || (c.value.isEmpty() && m.attachment == null)) return
+                if (!byWriter || c.value.length > MAX_BODY_CHARS || (c.value.isEmpty() && m.attachment == null) || m.share != null) return
                 if (c.sentAt - m.sentAt > editWindowMs + CLOCK_SLACK_MS || c.sentAt <= (m.editedAt ?: Long.MIN_VALUE)) return
                 if (arrivedAfter > editWindowMs + lateArrivalMs) return
                 store.update(chatId, m.outgoing, m.id) { it.copy(body = c.value, editedAt = c.sentAt) }
@@ -1067,6 +1197,31 @@ class MessageEngine(
                 if (c.sentAt > serverTimestamp + CLOCK_SLACK_MS) return
                 setPin(chatId, m, c.pinUntil(), c.sentAt, senderId, serverTimestamp)
                 return   // it has said what changed
+            }
+            Content.Change.VOTE -> {
+                val poll = m.share?.poll ?: return
+                val picked = c.votes()
+                if (picked.any { it !in poll.options.indices } || (!poll.multiple && picked.size > 1)) return
+                store.update(chatId, m.outgoing, m.id) { it.copy(answers = if (picked.isEmpty()) it.answers - senderId else it.answers + (senderId to Content.Change.vote(picked))) }
+            }
+            Content.Change.RSVP -> {
+                val event = m.share?.event ?: return
+                if (event.cancelled) return
+                store.update(chatId, m.outgoing, m.id) { it.copy(answers = if (c.value.isEmpty()) it.answers - senderId else it.answers + (senderId to c.value)) }
+            }
+            Content.Change.CANCEL -> {
+                val event = m.share?.event ?: return
+                if (!byWriter || event.cancelled) return
+                store.update(chatId, m.outgoing, m.id) { it.copy(share = Share(event = event.copy(cancelled = true))) }
+            }
+            Content.Change.MOVED -> {
+                val place = m.share?.location ?: return
+                val until = place.liveUntil ?: return
+                // Both times are the server's: once the sharing is over, or was stopped, the place stays where it is.
+                if (!byWriter || serverTimestamp >= until) return
+                val p = c.position()
+                val now = if (p == null) place.copy(liveUntil = serverTimestamp) else place.copy(lat = p.lat, lon = p.lon, accuracy = p.accuracy, at = serverTimestamp)
+                store.update(chatId, m.outgoing, m.id) { it.copy(share = Share(location = now)) }
             }
             else -> return
         }

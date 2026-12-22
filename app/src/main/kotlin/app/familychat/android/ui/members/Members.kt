@@ -93,6 +93,14 @@ fun MembersScreen(onBack: () -> Unit, onPick: (String) -> Unit, onNewGroup: () -
     }
 }
 
+/** What one can do with a person from their page. Someone who was removed can be neither written to nor passed on. */
+@Composable
+fun ContactButtons(removed: Boolean, onMessage: () -> Unit, onMedia: () -> Unit, onShare: () -> Unit) {
+    if (!removed) Button(onClick = onMessage) { Text(stringResource(R.string.write_message)) }
+    OutlinedButton(onClick = onMedia) { Text(stringResource(R.string.view_media)) }
+    if (!removed) OutlinedButton(onClick = onShare) { Text(stringResource(R.string.contact_share)) }
+}
+
 @Composable
 fun ContactScreen(peerUserId: String, isAdmin: Boolean, onBack: () -> Unit, onMessage: () -> Unit, onMedia: () -> Unit) {
     val c = container()
@@ -107,6 +115,11 @@ fun ContactScreen(peerUserId: String, isAdmin: Boolean, onBack: () -> Unit, onMe
     val isBlocked = peerUserId in blockedIds
     var confirmBlock by remember { mutableStateOf(false) }
     var reportTo by remember { mutableStateOf<List<String>?>(null) }
+    var sharing by remember { mutableStateOf(false) }
+    if (sharing) app.familychat.android.ui.chat.ForwardDialog(onDismiss = { sharing = false }, title = stringResource(R.string.contact_share_to), without = setOf(peerUserId)) { targets ->
+        sharing = false
+        scope.launch { c.shareContact(peerUserId, name, targets) }
+    }
     val admins by produceState(emptyList<String>(), peerUserId) { value = c.reportTargets(peerUserId).map { it.displayName } }
     Scaffold(topBar = { BackTopBar(name, onBack) }) { pad ->
         Column(Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(24.dp),
@@ -115,8 +128,7 @@ fun ContactScreen(peerUserId: String, isAdmin: Boolean, onBack: () -> Unit, onMe
             Text(name, style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
             contact?.about?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center) }
             if (contact?.removed == true) Text(stringResource(R.string.contact_removed_notice, name), color = MaterialTheme.colorScheme.onSurfaceVariant)
-            else Button(onClick = onMessage) { Text(stringResource(R.string.write_message)) }
-            OutlinedButton(onClick = onMedia) { Text(stringResource(R.string.view_media)) }
+            ContactButtons(removed = contact?.removed == true, onMessage = onMessage, onMedia = onMedia, onShare = { sharing = true })
             Spacer(Modifier.height(8.dp))
             Text(stringResource(R.string.security_code), style = MaterialTheme.typography.titleMedium)
             val sc = code

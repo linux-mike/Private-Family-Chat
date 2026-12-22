@@ -126,7 +126,15 @@ sealed interface Content {
                     /** Passed on from another chat, not written by the sender. */
                     val forwarded: Boolean = false,
                     /** What a web address in [body] leads to. Older apps do not know it and show the address alone. */
-                    val preview: LinkPreview? = null) : Content
+                    val preview: LinkPreview? = null,
+                    /**
+                     * A place, contact, poll or event, since 0.9.0. Older apps do not know it and show [body], which says the
+                     * same in words. Left out of a message that has none, so that plain words are no longer than before.
+                     */
+                    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+                    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+                    @Serializable(with = ReadableShare::class)
+                    val share: Share? = null) : Content
 
     /**
      * Something happens to a message that was sent before: someone reacts to it ([value] is the emoji, empty takes
@@ -147,11 +155,32 @@ sealed interface Content {
                 EDIT -> this
                 DELETE -> copy(value = "")
                 PIN -> takeIf { value.isEmpty() || untilOf(value)?.let { it > sentAt && it - sentAt <= MAX_PIN_MS } == true }
+                VOTE -> takeIf { votesOf(value) != null }
+                RSVP -> takeIf { value.isEmpty() || value == GOING || value == MAYBE || value == NOT_GOING }
+                CANCEL -> copy(value = "")
+                MOVED -> takeIf { value.isEmpty() || positionOf(value) != null }
                 else -> null
             }
         }
         /** For a [PIN] that passed [sanitized]: until when the message stays pinned, or null if this takes the pin off. */
         fun pinUntil(): Long? = if (kind == PIN) untilOf(value) else null
+        /** For a [VOTE] that passed [sanitized]: the answers chosen, by their place in the poll; none takes the vote back. */
+        fun votes(): Set<Int> = votesOf(value).orEmpty()
+        /** For a [MOVED] that passed [sanitized]: where the sender is now, or null if they have stopped sharing it. */
+        fun position(): Position? = positionOf(value)
+        private fun votesOf(v: String): Set<Int>? {
+            if (v.isEmpty()) return emptySet()
+            if (v.length > 3 * MAX_POLL_OPTIONS) return null
+            val picked = v.split(',').map { it.takeIf { s -> s.length in 1..2 && s.all { ch -> ch in '0'..'9' } }?.toInt() ?: return null }
+            return picked.toSet().takeIf { it.size == picked.size && it.all { i -> i < MAX_POLL_OPTIONS } }
+        }
+        private fun positionOf(v: String): Position? {
+            val parts = v.takeIf { it.length <= 80 }?.split(',')?.takeIf { it.size == 2 || it.size == 3 } ?: return null
+            val lat = parts[0].toDoubleOrNull() ?: return null
+            val lon = parts[1].toDoubleOrNull() ?: return null
+            val accuracy = parts.getOrNull(2)?.let { it.toFloatOrNull()?.takeIf { a -> a.isFinite() && a >= 0f } ?: return null }
+            return Position(lat, lon, accuracy).takeIf { it.valid() }
+        }
         private fun untilOf(v: String): Long? = v.takeIf { it.length in 1..15 && it.all { ch -> ch in '0'..'9' } }?.toLong()
         companion object {
             const val REACT = "react"
@@ -159,6 +188,19 @@ sealed interface Content {
             const val DELETE = "delete"
             /** Since 0.7.2. Older versions do not know it and leave it aside. */
             const val PIN = "pin"
+            /** Since 0.9.0, as are the next three: an answer to a poll ([votes]). */
+            const val VOTE = "vote"
+            /** Whether the sender comes to an event: [GOING], [MAYBE], [NOT_GOING], or empty to take the answer back. */
+            const val RSVP = "rsvp"
+            const val GOING = "going"
+            const val MAYBE = "maybe"
+            const val NOT_GOING = "no"
+            /** The writer of an event calls it off. */
+            const val CANCEL = "cancel"
+            /** The writer of a live place is somewhere else now ([position]), or has stopped sharing (empty). */
+            const val MOVED = "moved"
+            fun moved(p: Position?): String = if (p == null) "" else listOfNotNull(p.lat, p.lon, p.accuracy).joinToString(",")
+            fun vote(picked: Set<Int>): String = picked.sorted().joinToString(",")
             /** One emoji; some are many characters long (a family of four, a flag). */
             const val MAX_REACTION_CHARS = 32
             private val GROUP = Regex("[0-9a-fA-F-]{36}")

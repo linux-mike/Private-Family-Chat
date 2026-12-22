@@ -137,10 +137,11 @@ fun selectionActions(selected: List<ChatMessage>, now: Long, editWindowMs: Long,
         reply = canSend && one != null,
         react = canSend && one != null,
         copy = live && selected.any { it.body.isNotEmpty() },
-        forward = live && selected.all { it.attachment == null || it.filePath() != null },
+        // a poll and an event belong to the chat they were made in, with its votes and answers
+        forward = live && selected.all { it.attachment == null || it.filePath() != null } && selected.none { it.share?.poll != null || it.share?.event != null },
         star = live && selected.any { !it.starred },
         unstar = live && selected.all { it.starred },
-        edit = canSend && one != null && one.outgoing && one.attachment?.kind != AttachmentKind.VOICE && now - one.sentAt <= editWindowMs,
+        edit = canSend && one != null && one.outgoing && one.attachment?.kind != AttachmentKind.VOICE && one.share == null && now - one.sentAt <= editWindowMs,
         deleteForEveryone = canSend && live && selected.all { it.outgoing && now - it.sentAt <= deleteWindowMs },
         save = one?.filePath() != null,
         info = one != null && one.outgoing,
@@ -177,6 +178,12 @@ internal fun Bubble(
     onTap: () -> Unit, onLongPress: () -> Unit, onQuote: () -> Unit, onReactions: () -> Unit,
     /** A tap on a web address opens it. Off while messages are being picked: then a tap picks, wherever it lands. */
     linksOpen: Boolean = true,
+    /** Whether someone is a member this person can write to (for a contact card). */
+    knows: (String) -> Boolean = { false },
+    /** What the person does with a poll, an event or a contact card; null where nothing can be done with it. */
+    onShare: ((ShareAction) -> Unit)? = null,
+    /** Whether this person can still write in the chat: if not, a poll or an event is shown but takes no answer. */
+    canAnswer: Boolean = true,
 ) {
     val colors = FamilyChatTheme.chatColors
     // The address under the finger, noted when it comes down: the bubble's own tap then opens it. The words take no
@@ -230,6 +237,9 @@ internal fun Bubble(
                     onClick = { if (linksOpen) { try { opener.openUri(link.url) } catch (e: Exception) { /* nothing on this phone opens it */ } } else onTap() },
                     onLongClick = onLongPress)
 
+                // A poll, an event or a contact card is drawn as what it is. Its words say the same for other apps.
+                val share = m.share?.takeIf { !m.deleted && drawn(it) }
+                if (share != null) ShareBody(m, selfId, nameOf, fg, quiet, knows, onShare?.takeIf { linksOpen }, canAnswer, onLongPress, Modifier.padding(top = 2.dp))
                 val meta: @Composable () -> Unit = { Meta(m, quiet, if (failed) (if (att?.failure != null) failureText(att) else stringResource(R.string.status_failed)) else null) }
                 when {
                     m.deleted -> TextWithMeta(inset, meta) {
@@ -240,6 +250,7 @@ internal fun Bubble(
                                 style = MaterialTheme.typography.bodyLarge, fontStyle = FontStyle.Italic)
                         }
                     }
+                    share != null -> Box(inset.align(Alignment.End).padding(top = 2.dp)) { meta() }
                     m.body.isNotEmpty() -> {
                         val big = att == null && quote == null && remember(m.body) { isBigEmoji(m.body) }
                         FlowingText(m.body, fg, big, inset, meta) { touched[0] = it }

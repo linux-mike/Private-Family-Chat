@@ -1,5 +1,8 @@
 package app.familychat.android.ui.chat
 
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Poll
+import androidx.compose.material.icons.filled.Event
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.TextRange
@@ -104,7 +107,9 @@ import java.io.File
  */
 @Composable
 fun Composer(peerUserId: String, draft: String, onDraftChange: (String) -> Unit, onSend: () -> Unit, takeCaption: () -> String,
-             takeReply: () -> Quote? = { null }, editing: Boolean = false, onLater: (() -> Unit)? = null, above: (@Composable () -> Unit)? = null) {
+             takeReply: () -> Quote? = { null }, editing: Boolean = false, onLater: (() -> Unit)? = null, above: (@Composable () -> Unit)? = null,
+             /** The person wants to send a contact, a poll or an event ([SHARE_CONTACT], …); null where that is not offered. */
+             onShare: ((String) -> Unit)? = null) {
     val c = container()
     val colors = FamilyChatTheme.chatColors
     val reply by rememberUpdatedState(takeReply)
@@ -283,6 +288,11 @@ fun Composer(peerUserId: String, draft: String, onDraftChange: (String) -> Unit,
                                             attachMenu = false
                                             try { documents.launch(arrayOf("*/*")) } catch (e: ActivityNotFoundException) { toast(R.string.no_app_to_open) }
                                         })
+                                        if (onShare != null) {
+                                            DropdownMenuItem({ Text(stringResource(R.string.attach_contact)) }, leadingIcon = { Icon(Icons.Filled.Person, null) }, onClick = { attachMenu = false; onShare(SHARE_CONTACT) })
+                                            DropdownMenuItem({ Text(stringResource(R.string.attach_poll)) }, leadingIcon = { Icon(Icons.Filled.Poll, null) }, onClick = { attachMenu = false; onShare(SHARE_POLL) })
+                                            DropdownMenuItem({ Text(stringResource(R.string.attach_event)) }, leadingIcon = { Icon(Icons.Filled.Event, null) }, onClick = { attachMenu = false; onShare(SHARE_EVENT) })
+                                        }
                                     }
                                 }
                                 if (draft.isEmpty()) IconButton(onClick = { takePhoto() }, modifier = Modifier.padding(end = 4.dp).size(52.dp)) {
@@ -342,3 +352,7 @@ fun Composer(peerUserId: String, draft: String, onDraftChange: (String) -> Unit,
         }
     }
 }
+
+const val SHARE_CONTACT = "contact"
+const val SHARE_POLL = "poll"
+const val SHARE_EVENT = "event"

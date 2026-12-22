@@ -1,5 +1,7 @@
 package app.familychat.android
 
+import app.familychat.protocol.Share
+import app.familychat.protocol.ContactCard
 import app.familychat.core.chats.reportedMessages
 import app.familychat.android.data.ContactEntity
 import kotlinx.coroutines.flow.first
@@ -335,6 +337,20 @@ class AppContainer(private val app: Application) {
         sendOrRefuse { runtime?.engine?.sendText(peerUserId, body, replyTo, preview = preview) }
     }
 
+    /** Sends a contact card, a poll or an event. */
+    suspend fun sendShare(peerUserId: String, share: Share, replyTo: Quote? = null) {
+        sendOrRefuse { try { runtime?.engine?.sendShare(peerUserId, share, replyTo) } catch (e: IllegalArgumentException) { notices.tryEmit(R.string.contact_unreadable) } }
+    }
+    /** Sends the card of a member to each of [targets]. */
+    suspend fun shareContact(userId: String, name: String, targets: List<String>) {
+        val card = Share(contact = ContactCard(name, userId = userId))
+        for (target in targets) sendShare(target, card)
+    }
+    /** A tap on answer number [option] of a poll: see [app.familychat.core.msg.MessageEngine.toggleVote]. */
+    suspend fun vote(chatId: String, messageId: String, option: Int) = change { it.toggleVote(chatId, messageId, option) }
+    suspend fun rsvp(chatId: String, messageId: String, answer: String) = change { it.rsvp(chatId, messageId, answer) }
+    suspend fun cancelEvent(chatId: String, messageId: String) = change { it.cancelEvent(chatId, messageId) }
+
     // ---- messages set for a later time: see Scheduler
 
     suspend fun schedule(peerUserId: String, body: String, sendAt: Long) { scheduled.add(peerUserId, body, sendAt) }
@@ -384,6 +400,14 @@ class AppContainer(private val app: Application) {
                 val path = a?.localPath?.takeIf { m.outgoing || a.transfer == TransferState.DONE }
                 if (a != null && path == null) { skipped = true; continue }
                 if (a == null && m.body.isBlank()) { skipped = true; continue }   // nothing in it to pass on
+                val share = m.share
+                if (share != null) {
+                    // a poll and an event stay in their chat; a place is passed on as where it was, not as someone's live position
+                    if (share.poll != null || share.event != null) { skipped = true; continue }
+                    val still = share.copy(location = share.location?.copy(liveUntil = null, at = null))
+                    for (target in targets) sendOrRefuse { engine.sendShare(target, still, forwarded = true) }
+                    continue
+                }
                 for (target in targets) {
                     if (a == null || path == null) { sendOrRefuse { engine.sendText(target, m.body, forwarded = true) }; continue }
                     val copy = try {
