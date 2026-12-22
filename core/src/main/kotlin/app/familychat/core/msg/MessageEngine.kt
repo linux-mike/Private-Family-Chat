@@ -297,25 +297,48 @@ class MessageEngine(
     /**
      * Where the writer of a live place is now; null ends the sharing. A position goes out at once or not at all —
      * an old one is worth nothing later — and the answer says whether it went out. The end is told reliably.
+     * Throws [IllegalStateException] when the sharing is over for good: the message is gone or was never a live
+     * place, the other person is blocked, or the group was left.
      */
     suspend fun moved(chatId: String, messageId: String, position: Position?): Boolean = withContext(dispatcher) {
         val m = checkNotNull(store.message(chatId, true, messageId)) { "not a message of yours" }
         val place = checkNotNull(m.share?.location?.takeIf { it.liveUntil != null && !m.deleted }) { "not a live place" }
         val until = place.liveUntil ?: 0
         val now = clock()
-        if (position == null) {
-            if (until > now) {
-                store.update(chatId, true, messageId) { it.copy(share = Share(location = place.copy(liveUntil = now))) }
-                _events.emit(EngineEvent.MessageChanged(chatId, messageId))
+        // What is written is worked out from what is stored at that moment: a position on its way must not undo a stop.
+        suspend fun endHere() {
+            var ended = false
+            store.update(chatId, true, messageId) { cur ->
+                val p = cur.share?.location
+                if (p == null || (p.liveUntil ?: 0) <= now) cur else { ended = true; cur.copy(share = Share(location = p.copy(liveUntil = now))) }
             }
+            if (ended) _events.emit(EngineEvent.MessageChanged(chatId, messageId))
+        }
+        if (position == null) {
+            if (until > now) endHere()
             queueChange(chatId, messageId, Content.Change.MOVED, "", now)
             return@withContext true
         }
         require(position.valid()) { "not a place on the globe" }
-        if (now >= until || connection.state.value != ConnState.CONNECTED) return@withContext false
-        val recipients = groupIdOf(chatId)?.let { id -> groups.group(id)?.takeIf { it.has(self.userId) }?.members?.map { it.userId }?.minus(self.userId) ?: return@withContext false }
-            ?: listOf(chatId)
-        store.update(chatId, true, messageId) { it.copy(share = Share(location = place.copy(lat = position.lat, lon = position.lon, accuracy = position.accuracy, at = now))) }
+        if (now >= until) return@withContext false
+        // Someone who is blocked is told nothing, least of all where one is; and a group one has left neither.
+        // Either ends the sharing for good — it does not quietly go on when the block is lifted.
+        val groupId = groupIdOf(chatId)
+        val recipients = if (groupId == null) {
+            if (shutOut(chatId)) { endHere(); error("blocked: the sharing is over") }
+            listOf(chatId)
+        } else {
+            groups.group(groupId)?.takeIf { it.has(self.userId) }?.members?.map { it.userId }?.minus(self.userId)
+                ?: run { endHere(); error("no longer in the group: the sharing is over") }
+        }
+        if (connection.state.value != ConnState.CONNECTED) return@withContext false
+        var live = false
+        store.update(chatId, true, messageId) { cur ->
+            val p = cur.share?.location
+            if (p == null || cur.deleted || (p.liveUntil ?: 0) <= now) cur
+            else { live = true; cur.copy(share = Share(location = p.copy(lat = position.lat, lon = position.lon, accuracy = position.accuracy, at = now))) }
+        }
+        if (!live) return@withContext false
         _events.emit(EngineEvent.MessageChanged(chatId, messageId))
         var sent = false
         for (to in recipients) {

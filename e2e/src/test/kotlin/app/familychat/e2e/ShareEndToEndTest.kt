@@ -204,4 +204,39 @@ class ShareEndToEndTest {
         eventually { assertNull(a.got(b.userId, one.id)!!.answers[b.userId]) }
         assertFailsWith<IllegalArgumentException> { b.engine.toggleVote(a.userId, one.id, 5) }
     }
+
+    @Test fun `someone who is blocked no longer learns where the other is`() = server {
+        val (a, b) = people("A", "B")
+        val m = a.engine.sendShare(b.userId, Share(location = SharedLocation(48.0, 11.0, liveUntil = System.currentTimeMillis() + 3_600_000)))
+        eventually { assertTrue(b.got(a.userId, m.id) != null) }
+        assertTrue(a.engine.moved(b.userId, m.id, Position(48.1, 11.1)))
+        eventually { assertEquals(48.1, b.got(a.userId, m.id)!!.share!!.location!!.lat) }
+        a.engine.setBlocked(setOf(b.userId))
+        // blocking ends the sharing for good: the next position is refused in a way that says "over", not "try later"
+        assertFailsWith<IllegalStateException> { a.engine.moved(b.userId, m.id, Position(48.2, 11.2)) }
+        delay(700)
+        assertEquals(48.1, b.got(a.userId, m.id)!!.share!!.location!!.lat)
+        assertEquals(48.1, a.got(b.userId, m.id)!!.share!!.location!!.lat, "and the own phone does not pretend it did")
+        assertFalse(a.got(b.userId, m.id)!!.live(System.currentTimeMillis()), "on the own phone the sharing is over")
+        // unblocked again, it does not quietly start anew
+        a.engine.setBlocked(emptySet())
+        assertFalse(runCatching { a.engine.moved(b.userId, m.id, Position(48.3, 11.3)) }.getOrDefault(false))
+        delay(700)
+        assertEquals(48.1, b.got(a.userId, m.id)!!.share!!.location!!.lat)
+    }
+
+    @Test fun `leaving a group ends what one shared live with it`() = server {
+        val (a, b, c) = people("A", "B", "C")
+        val g = a.engine.createGroup("Club", listOf(b.userId, c.userId))
+        eventually { assertTrue(b.groups.group(g.id) != null && c.groups.group(g.id) != null) }
+        val chat = g.chatId
+        val m = b.engine.sendShare(chat, Share(location = SharedLocation(48.0, 11.0, liveUntil = System.currentTimeMillis() + 3_600_000)))
+        eventually { assertTrue(a.got(chat, m.id) != null) }
+        assertTrue(b.engine.moved(chat, m.id, Position(48.1, 11.1)))
+        b.engine.leaveGroup(g.id)
+        assertFailsWith<IllegalStateException> { b.engine.moved(chat, m.id, Position(48.2, 11.2)) }
+        assertFalse(b.got(chat, m.id)!!.live(System.currentTimeMillis()))
+        delay(500)
+        assertEquals(48.1, a.got(chat, m.id)!!.share!!.location!!.lat)
+    }
 }

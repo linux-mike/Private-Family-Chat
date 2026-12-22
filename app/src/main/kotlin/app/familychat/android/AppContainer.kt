@@ -1,5 +1,12 @@
 package app.familychat.android
 
+import app.familychat.android.sync.LiveLocationService
+import app.familychat.android.ui.map.TileSource
+import app.familychat.core.geo.LiveShare
+import app.familychat.core.geo.activeAt
+import app.familychat.core.geo.liveSharesFrom
+import app.familychat.core.geo.liveSharesText
+import app.familychat.protocol.Position
 import app.familychat.protocol.Share
 import app.familychat.protocol.ContactCard
 import app.familychat.core.chats.reportedMessages
@@ -109,6 +116,8 @@ sealed interface Session {
 }
 
 /** Everything that lives as long as the app process: storage, the connection, the message engine. */
+private const val LIVE_KEY = "live_shares"
+
 class AppContainer(private val app: Application) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val session = MutableStateFlow<Session>(Session.Loading)
@@ -297,6 +306,7 @@ class AppContainer(private val app: Application) {
     private suspend fun onRemoved() = lifecycleLock.withLock {
         val r = runtime ?: return@withLock
         runtime = null
+        changeLive { emptyList() }
         calls.detach()
         r.engine.stop()
         r.jobs.forEach { it.cancel() }
@@ -337,10 +347,58 @@ class AppContainer(private val app: Application) {
         sendOrRefuse { runtime?.engine?.sendText(peerUserId, body, replyTo, preview = preview) }
     }
 
-    /** Sends a contact card, a poll or an event. */
-    suspend fun sendShare(peerUserId: String, share: Share, replyTo: Quote? = null) {
-        sendOrRefuse { try { runtime?.engine?.sendShare(peerUserId, share, replyTo) } catch (e: IllegalArgumentException) { notices.tryEmit(R.string.contact_unreadable) } }
+    /** Sends a place, a contact card, a poll or an event. A live place is followed from then on ([liveShares]). */
+    suspend fun sendShare(peerUserId: String, share: Share, replyTo: Quote? = null) = runIn(scope) {   // in the app's scope: a live place must not go out without being followed
+        sendOrRefuse {
+            try {
+                val sent = runtime?.engine?.sendShare(peerUserId, share, replyTo)
+                val until = sent?.share?.location?.liveUntil
+                if (sent != null && until != null) {
+                    changeLive { list -> list.filter { it.messageId != sent.id } + LiveShare(peerUserId, sent.id, until) }
+                    LiveLocationService.start(app)
+                }
+            } catch (e: IllegalArgumentException) { notices.tryEmit(R.string.contact_unreadable) }
+        }
     }
+
+    /** The pictures maps are made of. */
+    val tiles by lazy { TileSource(app) }
+
+    /** The messages in which this phone's owner shares where they are right now. Kept, so that it goes on after the app was closed. */
+    val liveShares = MutableStateFlow(liveSharesFrom(livePrefs().getString(LIVE_KEY, "").orEmpty()).activeAt(System.currentTimeMillis()))
+    private fun livePrefs() = app.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
+    private val liveLock = Any()
+    /** One change at a time, from whatever thread: an addition must not undo a clearing that happens beside it. */
+    private fun changeLive(change: (List<LiveShare>) -> List<LiveShare>) = synchronized(liveLock) {
+        val list = change(liveShares.value)
+        if (list != liveShares.value) {
+            liveShares.value = list
+            livePrefs().edit().putString(LIVE_KEY, liveSharesText(list)).apply()
+        }
+    }
+    /** Forgets the sharings whose time is up. */
+    fun pruneLive() = changeLive { it.activeAt(System.currentTimeMillis()) }
+
+    /** Passes a new position on to one chat. False if it did not go out; a message that is gone or no longer live is no longer followed. */
+    suspend fun livePosition(share: LiveShare, position: Position): Boolean {
+        val engine = runtime?.engine ?: return false
+        return try {
+            engine.moved(share.chatId, share.messageId, position)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: IllegalStateException) {
+            changeLive { list -> list.filter { it.messageId != share.messageId } }; false   // gone, stopped, blocked or left: over for good
+        } catch (e: IllegalArgumentException) {
+            false
+        }
+    }
+
+    /** Stops sharing where one is in one message: on this phone at once, and the others are told. */
+    suspend fun stopLive(chatId: String, messageId: String) = runIn(scope) {   // in the app's scope: the others are told even if what asked for it closes
+        changeLive { list -> list.filter { it.messageId != messageId } }
+        sendOrRefuse { runtime?.engine?.moved(chatId, messageId, null) }
+    }
+    suspend fun stopAllLive() { for (s in liveShares.value) stopLive(s.chatId, s.messageId) }
     /** Sends the card of a member to each of [targets]. */
     suspend fun shareContact(userId: String, name: String, targets: List<String>) {
         val card = Share(contact = ContactCard(name, userId = userId))

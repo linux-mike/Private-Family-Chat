@@ -11,6 +11,8 @@ import kotlinx.serialization.json.JsonNull
 const val MAX_PLACE_NAME = 200
 /** The longest a person's position is shared in one go. */
 const val MAX_LIVE_MS = 8L * 3600 * 1000
+/** A position known less well than this says nothing. */
+const val MAX_ACCURACY_M = 100_000f
 /** A small picture of the map around a shared place. */
 const val MAX_MAP_BYTES = 48 * 1024
 const val MAX_POLL_QUESTION = 255
@@ -60,7 +62,8 @@ private fun String.clip(max: Int): String = trim().take(max).trim()
 
 /** A point on the map. [accuracy] in metres. */
 data class Position(val lat: Double, val lon: Double, val accuracy: Float? = null) {
-    fun valid(): Boolean = lat.isFinite() && lon.isFinite() && lat in -90.0..90.0 && lon in -180.0..180.0
+    fun valid(): Boolean = lat.isFinite() && lon.isFinite() && lat in -90.0..90.0 && lon in -180.0..180.0 &&
+        (accuracy == null || (accuracy.isFinite() && accuracy >= 0f && accuracy < MAX_ACCURACY_M))
 }
 
 /**
@@ -74,8 +77,8 @@ data class SharedLocation(val lat: Double, val lon: Double, val accuracy: Float?
                           val at: Long? = null) {
     fun position() = Position(lat, lon, accuracy)
     fun sanitized(now: Long): SharedLocation? {
-        if (!position().valid()) return null
-        return copy(accuracy = accuracy?.takeIf { it.isFinite() && it >= 0f && it < 100_000f }, name = name.clip(MAX_PLACE_NAME),
+        if (!Position(lat, lon).valid()) return null
+        return copy(accuracy = accuracy?.takeIf { it.isFinite() && it >= 0f && it < MAX_ACCURACY_M }, name = name.clip(MAX_PLACE_NAME),
             liveUntil = liveUntil?.takeIf { it > 0 }?.coerceAtMost(now + MAX_LIVE_MS), map = map?.takeIf { size(it) in 1..MAX_MAP_BYTES }, at = null)
     }
 }

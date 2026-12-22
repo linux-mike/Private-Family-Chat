@@ -134,4 +134,12 @@ class ShareTest {
         // only its writer sends an event, and sends it again to a phone that missed it
         assertEquals(true, Share(event = Event("t", startsAt = 1_800_000_000_000, cancelled = true)).sanitized()?.event?.cancelled)
     }
+
+    @Test fun `a position whose accuracy is no number of metres is no position`() {
+        assertTrue(Position(1.0, 2.0, 15f).valid()); assertTrue(Position(1.0, 2.0).valid())
+        for (bad in listOf(Float.NaN, Float.POSITIVE_INFINITY, -1f, 1e9f)) assertTrue(!Position(1.0, 2.0, bad).valid(), "$bad")
+        fun moved(v: String) = Content.Change("c1", "m1", Content.Change.MOVED, v, 5).sanitized()?.position()
+        assertEquals(Position(1.0, 2.0, 15f), moved("1.0,2.0,15.0"))
+        for (bad in listOf("1.0,2.0,NaN", "1.0,2.0,Infinity", "1.0,2.0,-3", "NaN,2.0", "1.0,2.0,1e12")) assertNull(moved(bad), bad)
+    }
 }

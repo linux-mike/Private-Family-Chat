@@ -2,6 +2,8 @@
 
 package app.familychat.android.ui.chat
 
+import app.familychat.android.ui.map.LocationPickerDialog
+import app.familychat.android.ui.map.MapViewerDialog
 import androidx.activity.compose.rememberLauncherForActivityResult
 import app.familychat.protocol.ContactCard
 import app.familychat.protocol.Share
@@ -275,6 +277,7 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
     var sharing by rememberSaveable { mutableStateOf<String?>(null) }
     var votesOf by remember { mutableStateOf<String?>(null) }
     var guestsOf by remember { mutableStateOf<String?>(null) }
+    var mapOf by remember { mutableStateOf<String?>(null) }
     var cancelling by remember { mutableStateOf<String?>(null) }
     var moreEmojiFor by remember { mutableStateOf<String?>(null) }
     var flash by remember { mutableStateOf<String?>(null) }
@@ -336,6 +339,8 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
             ShareAction.SaveContact -> share.contact?.let { orSay(saveContact(context, it)) }
             is ShareAction.Dial -> orSay(dial(context, a.number))
             is ShareAction.Mail -> orSay(mail(context, a.address))
+            ShareAction.OpenMap -> mapOf = m.pickKey()
+            ShareAction.StopLive -> scope.launch { c.stopLive(peerUserId, m.id) }
         }
     }
 
@@ -658,7 +663,15 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
         if (uri != null) { pickedCard = pickedContact(context, uri); if (pickedCard == null) Toast.makeText(context, R.string.contact_unreadable, Toast.LENGTH_LONG).show() }
     }
     pickedCard?.let { card -> ContactConfirmDialog(card, onDismiss = { pickedCard = null }) { pickedCard = null; sendShare(Share(contact = it)) } }
+    // the place of a message on a map of its own; looked up each time, so that a live place moves there too
+    mapOf?.let { key ->
+        val m = messages.firstOrNull { it.pickKey() == key && it.share?.location != null && !it.deleted }
+        if (m == null) mapOf = null
+        else MapViewerDialog(m, m.share?.location?.name?.takeIf { it.isNotEmpty() } ?: stringResource(R.string.location_title), onDismiss = { mapOf = null },
+            onStop = if (m.outgoing) ({ scope.launch { c.stopLive(peerUserId, m.id) } }) else null)
+    }
     when (sharing) {
+        SHARE_LOCATION -> LocationPickerDialog(onDismiss = { sharing = null }) { sharing = null; sendShare(Share(location = it)) }
         SHARE_POLL -> PollEditorDialog(onDismiss = { sharing = null }) { sharing = null; sendShare(Share(poll = it)) }
         SHARE_EVENT -> EventEditorDialog(onDismiss = { sharing = null }) { sharing = null; sendShare(Share(event = it)) }
         SHARE_CONTACT -> ContactSourceDialog(

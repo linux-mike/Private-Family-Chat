@@ -153,6 +153,19 @@ Every line must start with `ok`.
 familychat.serverUrl=https://chat.example.com
 ```
 
+**Maps (optional).** Places shared in a chat are shown on [OpenStreetMap](https://www.openstreetmap.org/copyright).
+The pictures of the map come from OpenStreetMap's own servers, under their
+[usage policy](https://operations.osmfoundation.org/policies/tiles/): the app says who it is, keeps what it has
+loaded, and only ever asks for the part of the map someone is looking at. Those servers see the internet address
+of the phone and which part of the map it asks for — not who is chatting with whom, and nothing of any message. A
+shared place carries its own small picture of the map, so reading a chat asks nobody for anything; only opening
+the full map, or choosing a place to send, does. To use another source of map pictures (your own, or a paid one),
+add a line to `local.properties`:
+
+```
+familychat.mapTiles=https://tiles.example.com/{z}/{x}/{y}.png
+```
+
 **Create your signing key — once, and keep it for ever.** Android only installs an update over an app signed with
 the same key. If the key is lost, everyone has to uninstall and join again.
 

@@ -22,6 +22,9 @@ val localProps = Properties().apply {
 }
 val exampleServerUrl = "https://chat.example.com"
 val serverUrl: String = (providers.gradleProperty("serverUrl").orNull ?: localProps.getProperty("familychat.serverUrl") ?: exampleServerUrl).trimEnd('/')
+// Where the pictures of the map come from. OpenStreetMap's own servers by default (see their usage policy);
+// another source: -PmapTiles=… or familychat.mapTiles=… in local.properties.
+val mapTiles: String = providers.gradleProperty("mapTiles").orNull ?: localProps.getProperty("familychat.mapTiles") ?: "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
 val serverHost: String = URI(serverUrl).host ?: error("serverUrl is not a web address: $serverUrl")
 
 android {
@@ -34,10 +37,11 @@ android {
         applicationId = "app.familychat.android"
         minSdk = 26
         targetSdk = 37
-        versionCode = 15
-        versionName = "0.9.0"
+        versionCode = 16
+        versionName = "0.9.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "SERVER_URL", "\"$serverUrl\"")
+        buildConfigField("String", "MAP_TILES", "\"$mapTiles\"")
         manifestPlaceholders["serverHost"] = serverHost   // invite links https://<host>/i/… open the app
     }
     signingConfigs {

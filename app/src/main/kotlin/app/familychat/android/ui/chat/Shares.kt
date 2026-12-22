@@ -65,6 +65,22 @@ import app.familychat.protocol.Content
 import app.familychat.protocol.Event
 import app.familychat.protocol.Poll
 import app.familychat.protocol.Share
+import app.familychat.protocol.SharedLocation
+import app.familychat.protocol.unb64
+import app.familychat.android.ui.map.clockTime
+import app.familychat.android.ui.map.MAP_DOT
+import app.familychat.android.ui.map.MAP_PIN
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.contentDescription
+import kotlinx.coroutines.delay
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -86,10 +102,14 @@ sealed interface ShareAction {
     data object SaveContact : ShareAction
     data class Dial(val number: String) : ShareAction
     data class Mail(val address: String) : ShareAction
+    /** Show the place on a map of its own. */
+    data object OpenMap : ShareAction
+    /** Stop sharing where one is. */
+    data object StopLive : ShareAction
 }
 
 /** Whether this version draws [share] itself. What it does not draw is shown as the message's words, which say the same. */
-fun drawn(share: Share?): Boolean = share != null && (share.poll != null || share.event != null || share.contact != null)
+fun drawn(share: Share?): Boolean = share != null && (share.location != null || share.poll != null || share.event != null || share.contact != null)
 
 /**
  * The poll, event or contact card of [m]. [onAction] null: nothing can be done with it (messages are being
@@ -100,14 +120,76 @@ fun drawn(share: Share?): Boolean = share != null && (share.poll != null || shar
 @Composable
 internal fun ShareBody(m: ChatMessage, selfId: String, nameOf: (String) -> String, fg: Color, quiet: Color, knows: (String) -> Boolean,
                        onAction: ((ShareAction) -> Unit)?, canAnswer: Boolean = true, onLongPress: (() -> Unit)? = null,
-                       modifier: Modifier = Modifier, zone: ZoneId = ZoneId.systemDefault(), locale: Locale = Locale.getDefault()) {
+                       modifier: Modifier = Modifier, zone: ZoneId = ZoneId.systemDefault(), locale: Locale = Locale.getDefault(), now: Long? = null) {
     val share = m.share ?: return
     // on one's own bubble the brand colour is the background: marks are drawn in the colour of the words there
     val accent = if (m.outgoing) fg else MaterialTheme.colorScheme.tertiary
     Column(modifier.widthIn(min = 230.dp)) {
+        share.location?.let { LocationCard(it, m.outgoing, m.deleted, fg, quiet, onAction, zone, locale, now) }
         share.poll?.let { PollCard(it, m.answers, selfId, fg, quiet, accent, onAction, canAnswer, onLongPress) }
         share.event?.let { EventCard(it, m.answers, selfId, m.outgoing, fg, quiet, accent, onAction, canAnswer, zone, locale) }
         share.contact?.let { ContactCardView(it, selfId, fg, quiet, accent, knows, onAction) }
+    }
+}
+
+/**
+ * A place: the picture of the map its sender put into the message (nothing is fetched to show it), and what kind
+ * of place it is. A tap opens the map. [now] is given by tests; otherwise the card notices by itself when a live
+ * place has run out.
+ */
+@Composable
+private fun LocationCard(place: SharedLocation, own: Boolean, deleted: Boolean, fg: Color, quiet: Color, onAction: ((ShareAction) -> Unit)?,
+                         zone: ZoneId, locale: Locale, now: Long?) {
+    val until = place.liveUntil
+    val current by produceState(now ?: System.currentTimeMillis(), until, now) {
+        if (now == null) {
+            // the end may have moved (the sharing was stopped): what time it is is looked up afresh, not remembered
+            value = System.currentTimeMillis()
+            if (until != null && until > value) { delay(until - value + 200); value = System.currentTimeMillis() }
+        }
+    }
+    val live = !deleted && until != null && until > current
+    val picture = remember(place.map) {
+        place.map?.let { b -> runCatching { b.unb64().let { BitmapFactory.decodeByteArray(it, 0, it.size) } }.getOrNull() }?.asImageBitmap()
+    }
+    val show = stringResource(R.string.location_show)
+    val open = if (onAction != null) Modifier.clickable(onClickLabel = show, role = Role.Button) { onAction(ShareAction.OpenMap) } else Modifier
+    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).then(open).semantics { contentDescription = show }
+        .then(if (picture != null) Modifier.aspectRatio(2f) else Modifier.height(96.dp).background(fg.copy(alpha = 0.08f))), contentAlignment = Alignment.Center) {
+        if (picture != null) {
+            // a live place that is over is history: its picture fades
+            Image(picture, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alpha = if (until != null && !live) 0.45f else 1f)
+            // whose map it is stands on every picture of it
+            Text(stringResource(R.string.map_attribution), color = Color.Black, style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.align(Alignment.BottomStart).padding(3.dp).clip(RoundedCornerShape(3.dp)).background(Color.White.copy(alpha = 0.75f)).padding(horizontal = 4.dp, vertical = 1.dp))
+        }
+        if (until != null) {
+            // The picture is of where the sharing began. Where the person is now is on the map behind it — the card
+            // says so instead of marking a spot they may have left long ago.
+            if (live) Row(Modifier.clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.92f)).padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(12.dp).clip(CircleShape).background(MAP_DOT))
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.location_view_live), color = Color.Black, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            }
+        } else {
+            // the pin stands on the place: its point is the middle of the picture
+            Icon(Icons.Filled.Place, null, Modifier.size(40.dp).offset(y = (-18).dp), tint = if (picture != null) MAP_PIN else fg)
+        }
+    }
+    val title = when {
+        place.name.isNotEmpty() -> place.name
+        until == null -> stringResource(R.string.location_title)
+        else -> null
+    }
+    if (title != null) Text(title, color = fg, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp))
+    if (until != null) {
+        Text(if (live) stringResource(R.string.location_live_until, clockTime(until, zone, locale)) else stringResource(R.string.location_live_ended),
+            color = fg, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = if (title != null) 0.dp else 6.dp))
+        val at = place.at
+        if (live && at != null) Text(stringResource(R.string.location_updated, clockTime(at, zone, locale)), color = quiet, style = MaterialTheme.typography.labelMedium)
+        if (live && own && onAction != null) TextButton(onClick = { onAction(ShareAction.StopLive) }, modifier = Modifier.heightIn(min = 48.dp),
+            colors = ButtonDefaults.textButtonColors(contentColor = fg)) { Text(stringResource(R.string.location_stop), fontWeight = FontWeight.SemiBold) }
     }
 }
 

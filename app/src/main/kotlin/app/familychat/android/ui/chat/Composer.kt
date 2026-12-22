@@ -1,6 +1,7 @@
 package app.familychat.android.ui.chat
 
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.Poll
 import androidx.compose.material.icons.filled.Event
 import androidx.compose.ui.focus.FocusRequester
@@ -289,6 +290,7 @@ fun Composer(peerUserId: String, draft: String, onDraftChange: (String) -> Unit,
                                             try { documents.launch(arrayOf("*/*")) } catch (e: ActivityNotFoundException) { toast(R.string.no_app_to_open) }
                                         })
                                         if (onShare != null) {
+                                            DropdownMenuItem({ Text(stringResource(R.string.attach_location)) }, leadingIcon = { Icon(Icons.Filled.Place, null) }, onClick = { attachMenu = false; onShare(SHARE_LOCATION) })
                                             DropdownMenuItem({ Text(stringResource(R.string.attach_contact)) }, leadingIcon = { Icon(Icons.Filled.Person, null) }, onClick = { attachMenu = false; onShare(SHARE_CONTACT) })
                                             DropdownMenuItem({ Text(stringResource(R.string.attach_poll)) }, leadingIcon = { Icon(Icons.Filled.Poll, null) }, onClick = { attachMenu = false; onShare(SHARE_POLL) })
                                             DropdownMenuItem({ Text(stringResource(R.string.attach_event)) }, leadingIcon = { Icon(Icons.Filled.Event, null) }, onClick = { attachMenu = false; onShare(SHARE_EVENT) })
@@ -353,6 +355,7 @@ fun Composer(peerUserId: String, draft: String, onDraftChange: (String) -> Unit,
     }
 }
 
+const val SHARE_LOCATION = "location"
 const val SHARE_CONTACT = "contact"
 const val SHARE_POLL = "poll"
 const val SHARE_EVENT = "event"

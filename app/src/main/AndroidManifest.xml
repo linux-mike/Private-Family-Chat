@@ -18,6 +18,10 @@
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Only for sending one's own place into a chat, and for sharing it live while that runs: asked for when first used. -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- A call goes on when its screen is not in front, and an incoming call may show over the lock screen. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />
@@ -86,6 +90,12 @@
             android:exported="false"
             android:foregroundServiceType="phoneCall|microphone|camera" />
         <receiver android:name=".call.CallActionReceiver" android:exported="false" />
+
+        <!-- Runs only while the owner shares their live location with a chat, with a notification that says so. -->
+        <service
+            android:name=".sync.LiveLocationService"
+            android:exported="false"
+            android:foregroundServiceType="location" />
 
         <receiver android:name=".sync.BootReceiver" android:exported="true">
             <intent-filter>

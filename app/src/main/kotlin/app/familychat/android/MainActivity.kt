@@ -99,6 +99,9 @@ class MainActivity : ComponentActivity() {
         // If Android refused the background start earlier, the app being visible makes it allowed now.
         val container = (application as FamilyChatApp).container
         if (container.session.value is Session.Active) ConnectionService.start(this)
+        // A live location that still runs (the phone was restarted, or Android stopped the app) is taken up again.
+        container.pruneLive()
+        if (container.liveShares.value.isNotEmpty()) app.familychat.android.sync.LiveLocationService.start(this)
         // Updates come from the server, not a store: every time the app is opened it looks whether there is one.
         container.scope.launch { container.updater.check(opened = true) }
         // The banner above the chats says it now.
