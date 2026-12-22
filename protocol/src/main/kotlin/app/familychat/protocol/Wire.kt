@@ -25,6 +25,8 @@ const val MAX_POST_BYTES = 110L * 1024 * 1024
 /** The size of the pieces in which the app sends a file that does not go up in one request. */
 const val UPLOAD_PIECE_BYTES = 4 * 1024 * 1024
 const val MAX_PREVIEW_BYTES = 6 * 1024
+/** A voice message's bars: far more than any app draws, far less than would weigh on a message. */
+const val MAX_WAVEFORM_BYTES = 256
 const val MAX_FILE_NAME = 255
 const val MAX_GROUP_MEMBERS = 256
 /** Call signalling: a session description, and the ways to reach a phone sent in one message. */

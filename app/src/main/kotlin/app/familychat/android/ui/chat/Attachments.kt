@@ -1,5 +1,30 @@
 package app.familychat.android.ui.chat
 
+import app.familychat.core.msg.heard
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.semantics.Role
+import app.familychat.android.ui.theme.FamilyChatTheme
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import app.familychat.android.ui.common.speedLabel
+import app.familychat.core.media.Waveform
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -171,7 +196,19 @@ private fun StateIcon(state: FileState, ready: ImageVector, readyLabel: String, 
     }
 }
 
-/** A voice note: play or pause, a line that fills as it plays, and its length. */
+/** Messages are being picked (for forwarding, deleting…): a tap anywhere on a message then picks it, and nothing else. */
+val LocalPicking = androidx.compose.runtime.compositionLocalOf { false }
+
+/**
+ * Whether a voice message counts as listened to ([heard]); set by a screen that knows who is in the chat. Elsewhere
+ * (starred messages, message info) the message itself answers, which is right for all but one's own group messages.
+ */
+val LocalHeard = androidx.compose.runtime.compositionLocalOf<((ChatMessage) -> Boolean)?> { null }
+
+/**
+ * A voice message: play or pause, the shape of its sound filling as it plays, its length, and a microphone that
+ * tells whether it was listened to. A tap or a drag on the sound plays from that place.
+ */
 @Composable
 fun Voice(m: ChatMessage, a: MessageAttachment, fg: Color, modifier: Modifier = Modifier) {
     val c = container()
@@ -182,17 +219,97 @@ fun Voice(m: ChatMessage, a: MessageAttachment, fg: Color, modifier: Modifier = 
     LaunchedEffect(playing) { while (playing) { c.voicePlayer.tick(); delay(100) } }
     val state = m.fileState()
     val total = (mine?.durationMs?.toLong()?.takeIf { it > 0 } ?: a.durationMs ?: 0L)
+    val wave = remember(a.waveform) { Waveform.decode(a.waveform) }
+    VoiceRow(state, playing,
+        fraction = if (mine != null && total > 0) (mine.positionMs.toFloat() / total).coerceIn(0f, 1f) else 0f,
+        time = when {
+            state == FileState.FAILED -> failureText(a)
+            mine != null -> formatDuration(mine.positionMs.toLong()) + " / " + formatDuration(total)
+            else -> formatDuration(total)
+        },
+        wave = wave, heard = LocalHeard.current?.invoke(m) ?: m.heard(c.selfId.orEmpty(), null), outgoing = m.outgoing, fg = fg, speed = mine?.speed,
+        canSeek = path != null && !m.deleted, onSeek = { f -> path?.let { c.playVoice(m, it, f) } }, onSpeed = { c.voicePlayer.nextSpeed() }, modifier = modifier)
+}
+
+/** What [Voice] shows, without the player behind it. [speed]: set while this message is the one loaded. */
+@Composable
+fun VoiceRow(
+    state: FileState, playing: Boolean, fraction: Float, time: String, wave: ByteArray?, heard: Boolean, outgoing: Boolean, fg: Color,
+    speed: Float?, canSeek: Boolean, onSeek: (Float) -> Unit, onSpeed: () -> Unit, modifier: Modifier = Modifier,
+) {
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         StateIcon(state, if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, stringResource(if (playing) R.string.pause else R.string.play), fg)
         Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            LinearProgressIndicator(progress = { if (mine != null && total > 0) (mine.positionMs.toFloat() / total).coerceIn(0f, 1f) else 0f },
-                modifier = Modifier.fillMaxWidth(), color = fg, trackColor = fg.copy(alpha = 0.25f), drawStopIndicator = {})
-            Text(when {
-                state == FileState.FAILED -> failureText(a)
-                mine != null -> formatDuration(mine.positionMs.toLong()) + " / " + formatDuration(total)
-                else -> formatDuration(total)
-            }, color = fg.copy(alpha = 0.85f), style = MaterialTheme.typography.labelMedium)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            WaveformBar(wave, fraction, fg, enabled = canSeek && !LocalPicking.current, loaded = speed != null, onSeek = onSeek)
+            // As tall with the speed button as without it, so that the bubble does not jump when playing starts.
+            Row(Modifier.heightIn(min = 24.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(time, Modifier.weight(1f), color = fg.copy(alpha = 0.85f), style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (speed != null) {
+                    // Small to look at; the area that takes the touch is the usual size around it.
+                    Text(speedLabel(speed), Modifier.padding(end = 8.dp).clip(RoundedCornerShape(10.dp)).background(fg.copy(alpha = 0.16f))
+                        .clickable(onClickLabel = stringResource(R.string.voice_speed), role = Role.Button, onClick = onSpeed).padding(horizontal = 8.dp, vertical = 3.dp),
+                        color = fg, style = MaterialTheme.typography.labelMedium)
+                }
+                if (state != FileState.FAILED) {
+                    // The colour of "read" once it was listened to; before that a received one stands out, a sent one waits quietly.
+                    val tint = when {
+                        heard -> if (outgoing) FamilyChatTheme.chatColors.readTick else MaterialTheme.colorScheme.tertiary
+                        outgoing -> fg.copy(alpha = 0.6f)
+                        else -> MaterialTheme.colorScheme.primary
+                    }
+                    Icon(Icons.Filled.Mic, stringResource(if (heard) R.string.voice_heard else R.string.voice_not_heard), Modifier.size(16.dp), tint = tint)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The sound of a voice message as bars, filled as far as it has played ([fraction], 0 to 1). A tap or a drag
+ * chooses another place. Without [wave] (an older app sent it) an even line is drawn, which works the same way.
+ * Dragging is only for the message that is [loaded]: on any other, a sideways movement is left to the bubble (the
+ * swipe to answer), and nothing starts to play.
+ */
+@Composable
+fun WaveformBar(wave: ByteArray?, fraction: Float, color: Color, enabled: Boolean, loaded: Boolean, onSeek: (Float) -> Unit, modifier: Modifier = Modifier) {
+    val label = stringResource(R.string.voice_position)
+    val seek by rememberUpdatedState(onSeek)
+    var dragAt by remember { mutableStateOf<Float?>(null) }
+    val shown = (dragAt ?: fraction).coerceIn(0f, 1f)
+    val gestures = if (!enabled) Modifier else Modifier
+        .pointerInput(Unit) {
+            // A quick tap chooses a place, and is then not a tap on the bubble. A long press is left to the bubble
+            // around (it opens the message menu): the finger going down is not taken away from it.
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false)
+                val up = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) { waitForUpOrCancellation() }
+                if (up != null) { up.consume(); seek((up.position.x / size.width).coerceIn(0f, 1f)) }
+            }
+        }
+        .then(if (!loaded) Modifier else Modifier.pointerInput(Unit) {
+            detectHorizontalDragGestures(
+                onDragStart = { at -> dragAt = (at.x / size.width).coerceIn(0f, 1f) },
+                onDragEnd = { dragAt?.let { seek(it) }; dragAt = null },
+                onDragCancel = { dragAt = null },
+            ) { change, _ -> change.consume(); dragAt = (change.position.x / size.width).coerceIn(0f, 1f) }
+        })
+    Canvas(modifier.fillMaxWidth().height(28.dp)
+        .semantics {
+            contentDescription = label
+            progressBarRangeInfo = ProgressBarRangeInfo(shown, 0f..1f)
+            if (enabled) setProgress { to -> seek(to.coerceIn(0f, 1f)); true }
+        }
+        .then(gestures)) {
+        val bar = 2.dp.toPx()
+        val step = 3.dp.toPx()
+        val count = (size.width / step).toInt().coerceAtLeast(1)
+        val heights = Waveform.heights(wave, count)
+        for (i in 0 until count) {
+            val x = i * step + bar / 2
+            val length = (heights[i] * size.height).coerceAtLeast(bar)
+            drawLine(if ((i + 0.5f) / count <= shown) color else color.copy(alpha = 0.35f),
+                Offset(x, (size.height - length) / 2), Offset(x, (size.height + length) / 2), bar, StrokeCap.Round)
         }
     }
 }

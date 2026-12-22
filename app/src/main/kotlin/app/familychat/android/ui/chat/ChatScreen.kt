@@ -2,6 +2,8 @@
 
 package app.familychat.android.ui.chat
 
+import app.familychat.android.ui.common.NowPlayingBar
+import app.familychat.core.msg.heard
 import app.familychat.android.ui.map.LocationPickerDialog
 import app.familychat.android.ui.map.MapViewerDialog
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -196,7 +198,14 @@ fun ChatScreen(peerUserId: String, onBack: () -> Unit, onContact: () -> Unit, on
                onInfo: (ChatMessage) -> Unit = {}, onSearch: () -> Unit = {}) {
     val size by container().chatLook.fontSize.collectAsStateWithLifecycle()
     val transferProgress by container().transferProgress.collectAsStateWithLifecycle()
-    CompositionLocalProvider(LocalChatFontScale provides size.scale, LocalTransferProgress provides transferProgress) { ChatContent(peerUserId, onBack, onContact, onMedia, onView, onOpenChat, onInfo, onSearch) }
+    // Whether a voice message was listened to: by this phone (received), by the other person or by everybody else in the group (sent).
+    val c = container()
+    val selfId = c.selfId.orEmpty()
+    val groupId = remember(peerUserId) { groupIdOf(peerUserId) }
+    val group by remember(groupId) { if (groupId != null) c.groups.groupFlow(groupId) else flowOf(null) }.collectAsStateWithLifecycle(initialValue = null)
+    val members = group?.members?.map { it.userId }
+    val heard = remember(selfId, members) { { m: ChatMessage -> m.heard(selfId, members) } }
+    CompositionLocalProvider(LocalChatFontScale provides size.scale, LocalTransferProgress provides transferProgress, LocalHeard provides heard) { ChatContent(peerUserId, onBack, onContact, onMedia, onView, onOpenChat, onInfo, onSearch) }
 }
 
 @Composable
@@ -325,8 +334,8 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
             m.outgoing && m.status == MsgStatus.FAILED -> scope.launch { c.retry(m.id) }
             a == null -> Unit
             path == null -> if (m.fileState() == FileState.WAITING) c.download(peerUserId, m.id)
-            a.kind == AttachmentKind.VOICE -> { c.soundNote.value = null; c.voicePlayer.toggle(path) }
-            a.kind == AttachmentKind.VIDEO && a.round -> c.toggleNote(path)
+            a.kind == AttachmentKind.VOICE -> c.playVoice(m, path)
+            a.kind == AttachmentKind.VIDEO && a.round -> { c.toggleNote(path); if (!m.outgoing) c.markPlayed(peerUserId, m.id) }
             a.kind == AttachmentKind.FILE -> if (!openFile(context, path, a.mime)) Toast.makeText(context, R.string.no_app_to_open, Toast.LENGTH_LONG).show()
             else -> onView(m)
         }
@@ -354,7 +363,9 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
     LifecycleResumeEffect(peerUserId) {
         c.openChat.value = peerUserId; resumed = true
         c.watchPresence(peerUserId)
-        onPauseOrDispose { c.soundNote.value = null; if (c.openChat.value == peerUserId) { c.openChat.value = null; c.watchPresence(null) }; resumed = false; c.setTyping(peerUserId, false); c.voicePlayer.stop() }
+        onPauseOrDispose { c.soundNote.value = null; if (c.openChat.value == peerUserId) { c.openChat.value = null; c.watchPresence(null) }; resumed = false; c.setTyping(peerUserId, false)
+            // A voice message goes on playing; only a recording that was being listened to before sending ends here.
+            if (c.voicePlayer.now.value?.track == null) c.voicePlayer.stop() }
     }
     val newestKey = messages.lastOrNull()?.let { it.id + it.outgoing }
     LaunchedEffect(newestKey, resumed) { if (resumed) c.markRead(peerUserId) }
@@ -497,6 +508,7 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
         },
     ) { pad ->
         Column(Modifier.fillMaxSize().padding(pad).imePadding()) {
+            NowPlayingBar(hideFor = peerUserId, onOpen = onOpenChat)
             if (isGroup && inGroup) GroupCallBanner(callBar, video = running?.video == true, people = ((running?.members ?: emptySet()) - selfId).map { people[it]?.displayName ?: unknown },
                 onJoin = { groupCall(running?.video == true) }, onOpen = { CallActivity.show(context) })
             if (pins.isNotEmpty()) PinnedBar(pins, pinShown.coerceIn(0, pins.size - 1)) { m ->
@@ -525,7 +537,7 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
                                     Box(Modifier.fillMaxWidth().padding(top = if (key in runs.first) 6.dp else 0.dp).background(light).semantics { this.selected = isPicked }
                                         .padding(horizontal = 10.dp, vertical = 1.dp)) {
                                         SwipeToReply(enabled = canSend && !m.deleted && picked.isEmpty(), onReply = { stopEditing(); replyKey = m.pickKey() }) {
-                                            Bubble(m, selfId, ::nameOf,
+                                            CompositionLocalProvider(LocalPicking provides picked.isNotEmpty()) { Bubble(m, selfId, ::nameOf,
                                                 inGroupChat = isGroup,
                                                 sender = m.senderUserId?.takeIf { isGroup && !m.outgoing && key in runs.first }?.let { id -> Sender(id, nameOf(id), people[id]?.avatarVersion ?: 0) },
                                                 endsRun = key in runs.second,
@@ -539,7 +551,7 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
                                                     if (picked.isNotEmpty()) toggle(m)
                                                     else if (q != null && !show(q.id)) Toast.makeText(context, R.string.original_not_found, Toast.LENGTH_SHORT).show()
                                                 },
-                                                onReactions = { if (picked.isNotEmpty()) toggle(m) else reactionsOf = key })
+                                                onReactions = { if (picked.isNotEmpty()) toggle(m) else reactionsOf = key }) }
                                         }
                                         // The one message that is picked can be reacted to at once, right where it is.
                                         if (isPicked && picked.size == 1 && actions.react && !askDelete && forwarding == null) {

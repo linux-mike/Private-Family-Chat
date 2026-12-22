@@ -335,6 +335,24 @@ class MessageEngine(
         queueChange(chatId, m.id, kind, value, clock())
     }
 
+    /**
+     * This person has listened to a received voice message (or watched a video note). Its writer is told, once —
+     * and in a group nobody else is.
+     */
+    suspend fun markPlayed(chatId: String, messageId: String) = withContext(dispatcher) {
+        val m = store.message(chatId, false, messageId) ?: return@withContext
+        val me = self.userId
+        if (m.kind != MsgKind.TEXT || m.deleted || m.attachment?.playable != true || m.played(me)) return@withContext
+        val at = clock()
+        store.update(chatId, false, messageId) { it.copy(answers = it.answers + (me to playedMark(at))) }
+        _events.emit(EngineEvent.MessageChanged(chatId, messageId))
+        // Someone who is blocked is not told that what they sent earlier was listened to, as with "read". (In a group they are.)
+        if (groupIdOf(chatId) == null && shutOut(m.author(me))) return@withContext
+        // To the writer alone, in the chat between the two: the change names the group, so their phone finds the message.
+        val c = Content.Change(UUID.randomUUID().toString(), messageId, Content.Change.PLAYED, "", at, groupIdOf(chatId))
+        queue(ChatMessage(c.id, m.author(me), true, c.toJson(), at, null, MsgStatus.PENDING, MsgKind.CHANGE))
+    }
+
     /** Calls off an event this person wrote. */
     suspend fun cancelEvent(chatId: String, messageId: String) = withContext(dispatcher) {
         val m = checkNotNull(store.message(chatId, true, messageId)) { "not a message of yours" }
@@ -409,7 +427,8 @@ class MessageEngine(
                                replyTo: Quote? = null, forwarded: Boolean = false): ChatMessage {
         require(caption.length <= MAX_BODY_CHARS) { "caption must be at most $MAX_BODY_CHARS characters" }
         val attachment = MessageAttachment(meta.kind, meta.mime, meta.fileName, file.length(), meta.width, meta.height, meta.durationMs,
-            meta.preview, localPath = file.absolutePath, round = meta.round && meta.kind == AttachmentKind.VIDEO)
+            meta.preview, localPath = file.absolutePath, round = meta.round && meta.kind == AttachmentKind.VIDEO,
+            waveform = meta.waveform?.takeIf { meta.kind == AttachmentKind.VOICE && app.familychat.core.media.Waveform.decode(it) != null })
         val msg = ChatMessage(UUID.randomUUID().toString(), peerUserId, true, caption, clock(), null, MsgStatus.PENDING, attachment = attachment,
             replyTo = replyTo?.sanitized(), forwarded = forwarded)
         withContext(dispatcher) { queue(msg) }
@@ -1307,7 +1326,7 @@ class MessageEngine(
         // Everything about the file was written by the sender: take only what survives the checks.
         val wire = c.attachment?.sanitized()
         val attachment = wire?.let {
-            MessageAttachment(it.kind, it.mime, it.fileName, it.size, it.width, it.height, it.durationMs, it.preview, it.mediaId, it.key, it.digest, round = it.round)
+            MessageAttachment(it.kind, it.mime, it.fileName, it.size, it.width, it.height, it.durationMs, it.preview, it.mediaId, it.key, it.digest, round = it.round, waveform = it.waveform)
         }
         // A file that cannot be used, with no words either, leaves nothing to show but "could not be read".
         val kind = if (c.attachment != null && attachment == null && c.body.isEmpty()) MsgKind.UNDECRYPTABLE else MsgKind.TEXT
@@ -1417,6 +1436,11 @@ class MessageEngine(
                 val event = m.share?.event ?: return
                 if (!byWriter || event.cancelled) return
                 store.update(chatId, m.outgoing, m.id) { it.copy(share = Share(event = event.copy(cancelled = true))) }
+            }
+            Content.Change.PLAYED -> {
+                // Only about one's own voice messages and video notes, and only news once.
+                if (!m.outgoing || m.attachment?.playable != true || m.played(senderId)) return
+                store.update(chatId, true, m.id) { it.copy(answers = it.answers + (senderId to playedMark(c.sentAt))) }
             }
             Content.Change.MOVED -> {
                 val place = m.share?.location ?: return

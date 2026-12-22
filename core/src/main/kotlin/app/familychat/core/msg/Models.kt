@@ -67,10 +67,14 @@ data class MessageAttachment(
     val failure: String? = null,
     /** A short round video recorded in the chat. */
     val round: Boolean = false,
+    /** A voice message's sound as bars ([app.familychat.core.media.Waveform]), base64. */
+    val waveform: String? = null,
 ) {
+    /** Something that is listened to or watched in the chat, and of which the sender learns when it was. */
+    val playable: Boolean get() = kind == AttachmentKind.VOICE || round
     /** The form that travels inside the encrypted message, or null before the upload has finished. */
     fun toWire(): Attachment? {
-        return Attachment(mediaId ?: return null, key ?: return null, digest ?: return null, size, kind, mime, fileName, width, height, durationMs, preview, round)
+        return Attachment(mediaId ?: return null, key ?: return null, digest ?: return null, size, kind, mime, fileName, width, height, durationMs, preview, round, waveform)
     }
 }
 
@@ -85,6 +89,8 @@ data class OutgoingAttachment(
     val preview: String? = null,
     /** A short round video recorded in the chat. */
     val round: Boolean = false,
+    /** A voice message's sound as bars, base64. */
+    val waveform: String? = null,
 )
 
 data class ChatMessage(
@@ -124,6 +130,48 @@ data class ChatMessage(
      */
     val answers: Map<String, String> = emptyMap(),
 )
+
+/** What [ChatMessage.answers] holds for someone who has listened to a voice message or watched a video note. */
+const val PLAYED_MARK = "played"
+
+/** Whether [userId] has listened to this voice message (or watched this video note). */
+fun ChatMessage.played(userId: String): Boolean = attachment?.playable == true && answers[userId].let { it == PLAYED_MARK || playedTime(it) != null }
+
+/** What is kept for someone who listened at [at]: the mark and the time. */
+fun playedMark(at: Long): String = "$PLAYED_MARK@$at"
+
+private fun playedTime(mark: String?): Long? = mark?.takeIf { it.startsWith("$PLAYED_MARK@") }?.substring(PLAYED_MARK.length + 1)?.toLongOrNull()
+
+/** When [userId] listened to this voice message or watched this video note; null if not, or if the time was not kept. */
+fun ChatMessage.playedAt(userId: String): Long? = if (attachment?.playable == true) playedTime(answers[userId]) else null
+
+/** Who of [members] has listened, with the time: the latest first, those without a time last. */
+fun ChatMessage.listeners(members: Collection<String>): List<Pair<String, Long?>> =
+    members.filter { played(it) }.map { it to playedAt(it) }.sortedByDescending { it.second ?: Long.MIN_VALUE }
+
+/**
+ * Whether the microphone on this voice message shows "listened to": a received one once this phone has played it,
+ * a sent one once the other person has — in a group, once everybody else in [groupMembers] has.
+ */
+/**
+ * The voice message that plays by itself when the one with [afterId] has ended: the very next thing in [chat]
+ * (oldest first), if that is a voice message too and its sound is on this phone.
+ */
+fun followingVoice(chat: List<ChatMessage>, afterId: String): ChatMessage? {
+    val at = chat.indexOfFirst { it.id == afterId && it.attachment?.kind == AttachmentKind.VOICE }
+    val next = chat.getOrNull(at + 1)?.takeIf { at >= 0 && !it.deleted && it.kind == MsgKind.TEXT } ?: return null
+    val a = next.attachment?.takeIf { it.kind == AttachmentKind.VOICE } ?: return null
+    return next.takeIf { a.localPath != null && (next.outgoing || a.transfer == TransferState.DONE) }
+}
+
+/** What describes this file when it is sent on as a new upload (forwarded): all but where it is stored. */
+fun MessageAttachment.again(): OutgoingAttachment = OutgoingAttachment(kind, mime, fileName, width, height, durationMs, preview, round, waveform)
+
+fun ChatMessage.heard(selfId: String, groupMembers: Collection<String>?): Boolean = when {
+    !outgoing -> played(selfId)
+    !peerUserId.startsWith("g:") -> played(peerUserId)
+    else -> groupMembers.orEmpty().filter { it != selfId }.let { others -> others.isNotEmpty() && others.all { played(it) } }
+}
 
 /** Whether this message shows where its sender is right now. */
 fun ChatMessage.live(now: Long): Boolean = !deleted && (share?.location?.liveUntil ?: 0) > now

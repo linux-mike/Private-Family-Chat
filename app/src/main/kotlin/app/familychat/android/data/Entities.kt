@@ -103,6 +103,8 @@ data class MessageEntity(
     val attFailure: String? = null,
     /** True for a round video note; null for everything else. */
     val attRound: Boolean? = null,
+    /** A voice message's sound as bars, base64. */
+    val attWaveform: String? = null,
     /** Who wrote an incoming message of a group chat (schema version 3); null in a one-to-one chat. */
     val sender: String? = null,
     // What can happen to a message after it was sent (schema version 5).

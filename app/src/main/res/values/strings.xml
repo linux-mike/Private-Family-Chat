@@ -162,6 +162,12 @@
     <string name="upload_quota">Your storage allowance is used up. It frees itself as files are delivered.</string>
     <string name="open">Open</string>
     <string name="play">Play</string>
+    <string name="voice_heard">Listened to</string>
+    <string name="voice_not_heard">Not listened to yet</string>
+    <string name="voice_position">Position in the voice message</string>
+    <string name="voice_speed">Playback speed</string>
+    <string name="voice_stop">Stop playing</string>
+    <string name="voice_open_chat">Open the chat</string>
     <string name="pause">Pause</string>
     <string name="saved_to_gallery">Saved to your gallery</string>
     <string name="saved">Saved</string>
@@ -372,6 +378,7 @@
     <string name="update_available_body">Family Chat %1$s is ready on your server.</string>
     <string name="update_notice_body">Family Chat %1$s is ready. Tap to update.</string>
     <string name="channel_updates">App updates</string>
+    <string name="channel_playback">Voice message playback</string>
     <string name="update_action">Update</string>
     <string name="update_downloading">Downloading the update… %1$d %%</string>
     <string name="update_ready">Update downloaded</string>
@@ -471,6 +478,8 @@
     <string name="info_delivered">Delivered</string>
     <string name="info_read_by">Read by</string>
     <string name="info_delivered_to">Delivered to</string>
+    <string name="info_played">Listened to</string>
+    <string name="info_played_by">Listened to by</string>
     <string name="info_remaining">Not delivered yet (%1$d)</string>
     <string name="info_time_unknown">Time not recorded</string>
     <string name="settings_wallpaper">Chat wallpaper</string>

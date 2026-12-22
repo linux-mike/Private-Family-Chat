@@ -25,6 +25,26 @@ class AttachmentTest {
         assertEquals(Content.Text("m1", "hi", 5, null), WireJson.decodeFromString<Content>(old))
     }
 
+    @Test fun `a voice message carries the shape of its sound, and other files are written as before`() {
+        val wave = ByteArray(64) { (it * 4).toByte() }.b64()
+        val voice = att(kind = AttachmentKind.VOICE, mime = "audio/mp4", fileName = null, width = null, height = null, durationMs = 7000, preview = null).copy(waveform = wave)
+        val m = Content.Text("m1", "", 5, voice)
+        val back = contentFromPaddedBytes((m as Content).toPaddedBytes()) as Content.Text
+        assertEquals(wave, back.attachment!!.sanitized()!!.waveform)
+        assertEquals(false, WireJson.encodeToString<Content>(Content.Text("m1", "", 5, att())).contains("waveform"))
+        // Written by the sender: what is not a short row of bars is left out, and the message stays usable.
+        assertEquals(null, voice.copy(waveform = ByteArray(5000).b64()).sanitized()!!.waveform)
+        assertEquals(null, voice.copy(waveform = "not base64 !!").sanitized()!!.waveform)
+        assertEquals(null, voice.copy(waveform = "").sanitized()!!.waveform)
+        assertEquals(null, att().copy(waveform = wave).sanitized()!!.waveform, "a picture has no sound")
+    }
+
+    @Test fun `having played a voice message is a change like the others`() {
+        val played = Content.Change("c1", "m1", Content.Change.PLAYED, "anything", 5)
+        assertEquals("", played.sanitized()!!.value)
+        assertEquals(Content.Change.PLAYED, (contentFromPaddedBytes((played as Content).toPaddedBytes()) as Content.Change).kind)
+    }
+
     @Test fun `a round video note says so, and only a video can be one`() {
         val note = att(kind = AttachmentKind.VIDEO, mime = "video/mp4", fileName = null, width = 480, height = 480, durationMs = 9000).copy(round = true)
         val m: Content = Content.Text("m1", "", 5, note)

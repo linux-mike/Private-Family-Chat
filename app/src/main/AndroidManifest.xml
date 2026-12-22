@@ -104,6 +104,7 @@
             </intent-filter>
         </receiver>
         <receiver android:name=".sync.ReplyReceiver" android:exported="false" />
+        <receiver android:name=".media.VoiceActionReceiver" android:exported="false" />
         <receiver android:name=".sync.ScheduledReceiver" android:exported="false" />
 
         <!-- Lets the camera app write a new photo for us and lets other apps open a file the user chose to open or share.

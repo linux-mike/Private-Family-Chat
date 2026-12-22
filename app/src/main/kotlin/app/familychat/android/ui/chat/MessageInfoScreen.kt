@@ -1,5 +1,11 @@
 package app.familychat.android.ui.chat
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material3.Icon
+import app.familychat.core.msg.listeners
+import app.familychat.core.msg.played
+import app.familychat.core.msg.playedAt
 import android.text.format.DateUtils
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -83,25 +89,39 @@ fun MessageInfoScreen(chatId: String, messageId: String, onBack: () -> Unit) {
                     Line(MsgStatus.READ, stringResource(R.string.info_read), at(known.readAt, m.status == MsgStatus.READ))
                     HorizontalDivider(Modifier.padding(start = 56.dp), color = MaterialTheme.colorScheme.outlineVariant)
                     Line(MsgStatus.DELIVERED, stringResource(R.string.info_delivered), at(known.deliveredAt, m.status == MsgStatus.READ || m.status == MsgStatus.DELIVERED))
+                    if (m.attachment?.playable == true) {
+                        HorizontalDivider(Modifier.padding(start = 56.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                            PlayedIcon(m.played(chatId), Modifier.size(22.dp))
+                            Spacer(Modifier.width(18.dp))
+                            Text(stringResource(R.string.info_played), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                            Text(at(m.playedAt(chatId), m.played(chatId)), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
                 } else {
                     val groups = remember(known.members) { receiptGroups(known.members) }
-                    @Composable fun people(title: String, status: MsgStatus, list: List<MemberReceipt>, time: (MemberReceipt) -> String?) {
+                    @Composable fun section(title: String, mark: @Composable () -> Unit, list: List<Pair<String, String?>>) {
                         if (list.isEmpty()) return
                         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            StatusTick(status, onBubble = false, Modifier.size(18.dp))
+                            mark()
                             Spacer(Modifier.width(8.dp))
                             Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        for (r in list) {
-                            val name = people[r.userId]?.displayName ?: unknown
+                        for ((userId, time) in list) {
+                            val name = people[userId]?.displayName ?: unknown
                             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Avatar(r.userId, name, people[r.userId]?.avatarVersion ?: 0, size = 40.dp)
+                                Avatar(userId, name, people[userId]?.avatarVersion ?: 0, size = 40.dp)
                                 Spacer(Modifier.width(12.dp))
                                 Text(name, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                time(r)?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                                time?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                             }
                         }
                     }
+                    @Composable fun people(title: String, status: MsgStatus, list: List<MemberReceipt>, time: (MemberReceipt) -> String?) =
+                        section(title, { StatusTick(status, onBubble = false, Modifier.size(18.dp)) }, list.map { it.userId to time(it) })
+                    // Who has listened to a voice message comes first: that is the furthest it can get.
+                    val listened = remember(m.answers, known.members) { m.listeners(known.members.map { it.userId }) }
+                    section(stringResource(R.string.info_played_by), { PlayedIcon(true, Modifier.size(18.dp)) }, listened.map { (id, time) -> id to at(time, true) })
                     people(stringResource(R.string.info_read_by), MsgStatus.READ, groups.read) { at(it.readAt, true) }
                     people(stringResource(R.string.info_delivered_to), MsgStatus.DELIVERED, groups.delivered) { at(it.deliveredAt, true) }
                     people(stringResource(R.string.info_remaining, groups.remaining.size), MsgStatus.SENT, groups.remaining) { null }
@@ -110,6 +130,11 @@ fun MessageInfoScreen(chatId: String, messageId: String, onBack: () -> Unit) {
         }
     }
 }
+
+/** The microphone that says whether a voice message was listened to, as it looks outside a bubble. */
+@Composable
+private fun PlayedIcon(played: Boolean, modifier: Modifier = Modifier) =
+    Icon(Icons.Filled.Mic, null, modifier, tint = if (played) MaterialTheme.colorScheme.tertiary else FamilyChatTheme.chatColors.tick)
 
 @Composable
 private fun Line(status: MsgStatus, title: String, value: String) {

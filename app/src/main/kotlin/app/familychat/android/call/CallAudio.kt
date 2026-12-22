@@ -31,6 +31,8 @@ class CallAudio(private val context: Context) {
     private var ringtone: Ringtone? = null
     private var tone: ToneGenerator? = null
     private var focus: AudioFocusRequest? = null
+    /** While it rings: whatever plays (a voice message, music) makes way, also when the phone is set not to ring. */
+    private var ringFocus: AudioFocusRequest? = null
     private var inCall = false
     private var savedMode = AudioManager.MODE_NORMAL
     private val atEar: PowerManager.WakeLock? =
@@ -39,6 +41,9 @@ class CallAudio(private val context: Context) {
     /** Someone is calling: ring as the phone is set to ring (loud, vibrating only, or not at all). */
     fun ring() {
         if (ringtone != null) return
+        if (ringFocus == null) ringFocus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+            .build().also { audio.requestAudioFocus(it) }
         val mode = audio.ringerMode
         if (mode == AudioManager.RINGER_MODE_SILENT) return
         if (mode == AudioManager.RINGER_MODE_NORMAL) {
@@ -57,6 +62,7 @@ class CallAudio(private val context: Context) {
     }
 
     fun stopRinging() {
+        ringFocus?.let { audio.abandonAudioFocusRequest(it) }; ringFocus = null
         runCatching { ringtone?.stop() }; ringtone = null
         runCatching { vibrator?.cancel() }
     }

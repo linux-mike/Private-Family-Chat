@@ -97,7 +97,7 @@ fun ChatMediaScreen(peerUserId: String, onBack: () -> Unit, onView: (ChatMessage
         val path = m.filePath()
         when {
             path == null -> if (m.fileState() == FileState.WAITING) c.download(peerUserId, m.id)
-            a.kind == AttachmentKind.VOICE -> c.voicePlayer.toggle(path)
+            a.kind == AttachmentKind.VOICE -> c.playVoice(m, path)
             a.kind == AttachmentKind.FILE -> if (!openFile(context, path, a.mime)) Toast.makeText(context, R.string.no_app_to_open, Toast.LENGTH_LONG).show()
             else -> onView(m)
         }

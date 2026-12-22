@@ -1,5 +1,6 @@
 package app.familychat.android
 
+import app.familychat.core.msg.played
 import app.familychat.android.data.ContactStore
 import app.familychat.android.data.RoomMessageStore
 import app.familychat.core.msg.MessageAttachment
@@ -56,6 +57,22 @@ class RoomMessageStoreTest {
         assertEquals(incoming, store.messages("bob-id").first()[1])
         assertNull(store.outgoing("m2"), "outgoing() must not return incoming messages")
         assertNull(store.outgoing("nope"))
+    }
+
+    @Test
+    fun aVoiceMessageKeepsTheShapeOfItsSoundAndWhoListened() = runBlocking {
+        val wave = app.familychat.core.media.Waveform.encode(ByteArray(64) { (it * 3).toByte() })
+        val voice = msg("v1").copy(body = "",
+            attachment = app.familychat.core.msg.MessageAttachment(app.familychat.protocol.AttachmentKind.VOICE, "audio/mp4", null, 9000, durationMs = 7000, waveform = wave),
+            answers = mapOf("me-id" to app.familychat.core.msg.PLAYED_MARK))
+        store.insert(voice)
+        val back = store.messages("bob-id").first().single()
+        assertEquals(voice, back)
+        assertEquals(wave, back.attachment!!.waveform)
+        assertEquals(true, back.played("me-id")); assertEquals(false, back.played("bob-id"))
+        // A photo keeps none.
+        store.insert(msg("p1").copy(attachment = app.familychat.core.msg.MessageAttachment(app.familychat.protocol.AttachmentKind.IMAGE, "image/jpeg", null, 100)))
+        assertNull(store.messages("bob-id").first().last().attachment!!.waveform)
     }
 
     @Test

@@ -185,6 +185,7 @@ fun HomeScreen(isAdmin: Boolean, onOpenChat: (String) -> Unit, onNewChat: () -> 
     ) { pad ->
         Column(Modifier.fillMaxSize().padding(pad)) {
             UpdateBanner()
+            app.familychat.android.ui.common.NowPlayingBar(onOpen = onOpenChat)
             val pick: (String) -> Unit = { id -> selected = if (id in selected) selected - id else selected + id }
             if (archivedView) ChatList(all, selected, pick, onOpenChat, archivedView = true, onShown = { shown = it })
             else HorizontalPager(pager, Modifier.fillMaxSize(), userScrollEnabled = selected.isEmpty()) { page ->

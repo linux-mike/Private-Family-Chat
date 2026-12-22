@@ -1,6 +1,15 @@
 package app.familychat.android.media
 
 import android.content.Context
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
+import android.os.PowerManager
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -10,6 +19,7 @@ import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.SystemClock
+import app.familychat.core.media.Waveform
 import app.familychat.core.msg.OutgoingAttachment
 import app.familychat.protocol.AttachmentKind
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,6 +39,18 @@ class VoiceRecorder(private val context: Context, private val files: MediaFiles)
     private var partStartedAt = 0L
     private var kept: File? = null                // everything recorded before the running part, as one playable file
     private var keptMs = 0L
+    /** The loudest moment of every [SAMPLE_MS] of the recording so far: what its bars are made of. */
+    private val peaks = ArrayList<Int>()
+    private var partPeaksFrom = 0
+    private var sampler: java.util.Timer? = null
+
+    /** How loud the recording was, reading by reading (one every [SAMPLE_MS]); empty if nothing is open. */
+    @Synchronized fun levels(): IntArray = if (active) peaks.toIntArray() else IntArray(0)
+
+    @Synchronized private fun sample() {
+        val r = recorder ?: return
+        peaks += try { r.maxAmplitude } catch (e: RuntimeException) { return }
+    }
 
     /** A recording is open: running or paused. */
     val isRecording: Boolean @Synchronized get() = active
@@ -63,9 +85,10 @@ class VoiceRecorder(private val context: Context, private val files: MediaFiles)
         close()
         val file = kept
         val length = keptMs
-        active = false; kept = null; keptMs = 0
+        val bars = Waveform.encode(Waveform.fromPeaks(peaks.toIntArray()))
+        active = false; kept = null; keptMs = 0; peaks.clear()
         if (file == null || length < MIN_MS) { file?.delete(); return null }
-        return Prepared(file, OutgoingAttachment(AttachmentKind.VOICE, "audio/mp4", null, null, null, length))
+        return Prepared(file, OutgoingAttachment(AttachmentKind.VOICE, "audio/mp4", null, null, null, length, waveform = bars))
     }
 
     /** Ends the recording and throws it away. */
@@ -73,7 +96,7 @@ class VoiceRecorder(private val context: Context, private val files: MediaFiles)
         if (!active) return
         close()
         kept?.delete()
-        active = false; kept = null; keptMs = 0
+        active = false; kept = null; keptMs = 0; peaks.clear()
     }
 
     private fun open(): Boolean {
@@ -91,6 +114,8 @@ class VoiceRecorder(private val context: Context, private val files: MediaFiles)
             r.prepare()
             r.start()
             recorder = r; part = file; partStartedAt = SystemClock.elapsedRealtime()
+            partPeaksFrom = peaks.size
+            sampler = java.util.Timer("voice-levels", true).also { it.schedule(object : java.util.TimerTask() { override fun run() = sample() }, SAMPLE_MS, SAMPLE_MS) }
             true
         } catch (e: Exception) {   // IOException, IllegalStateException, SecurityException, or a vendor's own RuntimeException
             runCatching { r.release() }
@@ -104,10 +129,13 @@ class VoiceRecorder(private val context: Context, private val files: MediaFiles)
         val r = recorder ?: return
         val file = part!!
         val ran = SystemClock.elapsedRealtime() - partStartedAt
+        sampler?.cancel(); sampler = null
         recorder = null; part = null
         // stop() throws if nothing was recorded yet; either way the recorder must be released.
         val saved = try { r.stop(); true } catch (e: RuntimeException) { false } finally { runCatching { r.release() } }
-        if (!saved || file.length() == 0L) { file.delete(); return }
+        // A part that is lost takes its readings with it, so that the bars fit what can be heard.
+        fun forgetPart() { while (peaks.size > partPeaksFrom) peaks.removeAt(peaks.size - 1) }
+        if (!saved || file.length() == 0L) { file.delete(); forgetPart(); return }
         val before = kept
         if (before == null) {
             kept = file; keptMs = lengthMs(file) ?: ran
@@ -119,6 +147,7 @@ class VoiceRecorder(private val context: Context, private val files: MediaFiles)
             kept = whole; keptMs = lengthMs(whole) ?: (keptMs + ran)
         } else {
             whole.delete(); file.delete()   // the new part is lost; what was recorded before it stays
+            forgetPart()
         }
     }
 
@@ -172,6 +201,8 @@ class VoiceRecorder(private val context: Context, private val files: MediaFiles)
 
     companion object {
         const val MIN_MS = 1000L
+        /** How often the loudness is read while recording. */
+        const val SAMPLE_MS = 50L
         const val BITRATE = 24_000
         const val SAMPLE_RATE = 22_050
         /** One AAC frame is 1024 samples. */
@@ -179,41 +210,188 @@ class VoiceRecorder(private val context: Context, private val files: MediaFiles)
     }
 }
 
-/** Plays one voice note at a time. Use from the main thread. */
-class VoicePlayer {
-    /** What is playing or paused: the file, whether it is playing, and where it is. Null when nothing is loaded. */
-    data class Now(val path: String, val playing: Boolean, val positionMs: Int, val durationMs: Int)
+/**
+ * Plays one voice message at a time, and goes on playing when the chat it belongs to is left. Use from the main thread.
+ * [context]: for asking the phone for the loudspeaker, so that a call or another player makes it pause, and for
+ * noticing that the phone is held to the ear: the message then goes on in the earpiece, with the screen off.
+ */
+class VoicePlayer(context: Context? = null, earSensor: Boolean = true) {
+    /** The message that is playing: where it is, and whose voice it is (for the bar that shows outside its chat). */
+    data class Track(val chatId: String, val messageId: String, val title: String)
+
+    /** What is playing or paused: the file, whether it is playing, where it is, how fast. Null when nothing is loaded. */
+    data class Now(val path: String, val playing: Boolean, val positionMs: Int, val durationMs: Int, val speed: Float = 1f, val track: Track? = null,
+                   val atEar: Boolean = false)
 
     private val _now = MutableStateFlow<Now?>(null)
     val now: StateFlow<Now?> = _now
     private var player: MediaPlayer? = null
+    /** Stays as chosen from one message to the next. */
+    private var speed = 1f
 
-    /** Starts [path], or pauses/resumes it if it is the one already loaded. */
-    fun toggle(path: String) {
+    /** A message of a chat has begun to play (not: was continued after a pause). */
+    var onStarted: (Track) -> Unit = {}
+    /** A message of a chat has played to its end; the flag: it was at the ear then (what follows should begin there). */
+    var onFinished: (Track, Boolean) -> Unit = { _, _ -> }
+
+    private val audio = context?.getSystemService(AudioManager::class.java)
+    private val speech = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
+    /** The kind of sound a call makes: the phone plays it in the earpiece. */
+    private val intoEar = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
+    private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT).setAudioAttributes(speech)
+        .setOnAudioFocusChangeListener { change -> if (change < 0) pause() }.build()   // a call, or another app that plays
+
+    // Held to the ear: the sensor beside the earpiece says so.
+    private val sensors = context?.getSystemService(SensorManager::class.java)
+    private val proximity = if (earSensor) sensors?.getDefaultSensor(Sensor.TYPE_PROXIMITY) else null
+    private var sensorNear = false
+    private var watching = false
+    private val earWatcher = object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent) {
+            val near = event.values[0] < (proximity?.maximumRange ?: 0f).coerceAtMost(5f)
+            if (near == sensorNear) return
+            sensorNear = near
+            setAtEar(near)
+        }
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+    }
+    /** Turns the screen off while the phone is at the ear, so that the cheek presses nothing. */
+    private val screenOff: PowerManager.WakeLock? = context?.getSystemService(PowerManager::class.java)
+        ?.takeIf { it.isWakeLockLevelSupported(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK) }
+        ?.newWakeLock(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK, "familychat:voice")?.apply { setReferenceCounted(false) }
+
+    /**
+     * Starts [path], or pauses/resumes it if it is the one already loaded. With [from] (0 to 1) it plays from that
+     * place, loaded or not. [track] says which message it is; without one nobody is told anything (a recording that
+     * is listened to before it is sent). [atEar]: the phone is at the ear already (the message before ended there), so
+     * this one begins in the earpiece.
+     */
+    fun toggle(path: String, track: Track? = null, from: Float? = null, atEar: Boolean = false) {
         val current = _now.value
         val p = player
         if (p != null && current?.path == path) {
             try {
-                if (p.isPlaying) p.pause() else p.start()
-                _now.value = current.copy(playing = p.isPlaying, positionMs = p.currentPosition)
+                if (from != null) {
+                    p.seekTo((from.coerceIn(0f, 1f) * current.durationMs).toInt())
+                    if (!p.isPlaying) begin(p)
+                    _now.value = current.copy(playing = p.isPlaying, positionMs = (from.coerceIn(0f, 1f) * current.durationMs).toInt())
+                } else {
+                    if (p.isPlaying) { p.pause(); rest() } else begin(p)
+                    _now.value = current.copy(playing = p.isPlaying, positionMs = p.currentPosition)
+                }
             } catch (e: IllegalStateException) {
                 stop()
             }
+            watchEar()
             return
         }
         stop()
-        val fresh = MediaPlayer()
+        val ear = atEar && track != null && !headphones()
+        val fresh = open(path, if (ear) intoEar else speech) ?: return
+        val length = fresh.duration.coerceAtLeast(0)
+        val at = ((from ?: 0f).coerceIn(0f, 1f) * length).toInt()
         try {
-            fresh.setDataSource(path)
-            fresh.setOnCompletionListener { stop() }
-            fresh.setOnErrorListener { _, _, _ -> stop(); true }
-            fresh.prepare()
-            fresh.start()
+            if (at > 0) fresh.seekTo(at)
             player = fresh
-            _now.value = Now(path, true, 0, fresh.duration.coerceAtLeast(0))
+            begin(fresh)
+            _now.value = Now(path, true, at, length, speed, track, ear)
+        } catch (e: Exception) {   // the audio system refused
+            runCatching { fresh.release() }
+            player = null; _now.value = null
+            rest()
+            return
+        }
+        if (ear) runCatching { screenOff?.acquire(10 * 60 * 1000L) }
+        watchEar()
+        track?.let(onStarted)
+    }
+
+    /** [path] ready to play, as sound of the kind [kind]; null if the file cannot be read. */
+    private fun open(path: String, kind: AudioAttributes): MediaPlayer? {
+        val fresh = MediaPlayer()
+        return try {
+            fresh.setAudioAttributes(kind)
+            fresh.setDataSource(path)
+            fresh.setOnCompletionListener { if (player === fresh) finished() }
+            fresh.setOnErrorListener { _, _, _ -> if (player === fresh) stop(); true }
+            fresh.prepare()
+            fresh
         } catch (e: Exception) {   // unreadable file, or the audio system refused
             runCatching { fresh.release() }
+            null
         }
+    }
+
+    private fun begin(p: MediaPlayer) {
+        audio?.requestAudioFocus(focus)
+        p.start()
+        // Only once it runs: setting a speed on a paused player would start it. Always: it may have been changed while paused.
+        runCatching { if (p.playbackParams.speed != speed) p.playbackParams = p.playbackParams.setSpeed(speed) }
+    }
+
+    /** Nothing sounds for now: whatever made way for the message (music in another app) may go on. */
+    private fun rest() { audio?.abandonAudioFocusRequest(focus) }
+
+    /**
+     * The phone was lifted to the ear ([near]) or taken away from it. A message of a chat that is playing goes on in
+     * the earpiece, with the screen off; taken away, it goes on over the loudspeaker. Not with headphones: there the
+     * sound is in the ear already.
+     */
+    fun setAtEar(near: Boolean) {
+        val current = _now.value ?: return
+        val old = player ?: return
+        if (near == current.atEar) return
+        if (near && (current.track == null || !current.playing || headphones())) return
+        // The same message from the same place, as the other kind of sound: a player cannot change that while it runs.
+        val at = try { old.currentPosition } catch (e: IllegalStateException) { current.positionMs }
+        val fresh = open(current.path, if (near) intoEar else speech) ?: return   // then it stays as it is
+        runCatching { old.stop() }; runCatching { old.release() }
+        player = fresh
+        try {
+            fresh.seekTo(at)
+            if (current.playing) begin(fresh)
+            _now.value = current.copy(playing = fresh.isPlaying, positionMs = at, atEar = near)
+        } catch (e: IllegalStateException) {
+            stop(); return
+        }
+        if (near) runCatching { screenOff?.acquire(10 * 60 * 1000L) } else screenOn()
+        watchEar()
+    }
+
+    private fun headphones(): Boolean = audio?.getDevices(AudioManager.GET_DEVICES_OUTPUTS).orEmpty().any {
+        it.type in setOf(AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_USB_HEADSET,
+            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_HEARING_AID)
+    }
+
+    /** The sensor is only asked while it matters: a message of a chat is playing, or is at the ear (to notice when it is taken away). */
+    private fun watchEar() {
+        val current = _now.value
+        val want = current?.track != null && (current.playing || current.atEar)
+        if (want == watching || proximity == null) return
+        watching = want
+        // The sensor says where the phone is as soon as it is asked: what differs from what is assumed here is acted on.
+        if (want) { sensorNear = current?.atEar == true; sensors?.registerListener(earWatcher, proximity, SensorManager.SENSOR_DELAY_NORMAL) } else sensors?.unregisterListener(earWatcher)
+    }
+
+    /** Pauses what is playing; it stays loaded, where it is. */
+    fun pause() {
+        val p = player ?: return
+        val current = _now.value ?: return
+        try {
+            if (p.isPlaying) p.pause()
+            rest()
+            _now.value = current.copy(playing = false, positionMs = p.currentPosition)
+        } catch (e: IllegalStateException) { stop() }
+        watchEar()
+    }
+
+    /** The next of the three speeds: 1, 1.5, 2, and round again. */
+    fun nextSpeed() {
+        speed = when (speed) { 1f -> 1.5f; 1.5f -> 2f; else -> 1f }
+        val p = player ?: return
+        val current = _now.value ?: return
+        runCatching { if (p.isPlaying) p.playbackParams = p.playbackParams.setSpeed(speed) }
+        _now.value = current.copy(speed = speed)
     }
 
     /** Call regularly while something plays, to move the progress line. */
@@ -223,9 +401,24 @@ class VoicePlayer {
         try { _now.value = current.copy(playing = p.isPlaying, positionMs = p.currentPosition) } catch (e: IllegalStateException) { stop() }
     }
 
+    private fun finished() {
+        val was = _now.value
+        stop()
+        was?.track?.let { onFinished(it, was.atEar) }
+    }
+
+    /** The screen may come on again, but only once the phone is away from the ear: not against the cheek between two messages. */
+    private fun screenOn() { runCatching { if (screenOff?.isHeld == true) screenOff.release(PowerManager.RELEASE_FLAG_WAIT_FOR_NO_PROXIMITY) } }
+
+    /** The chat [chatId] is emptied or deleted: a message of it that is loaded stops. */
+    fun stopIn(chatId: String) { if (_now.value?.track?.chatId == chatId) stop() }
+
     fun stop() {
         player?.let { p -> runCatching { p.stop() }; runCatching { p.release() } }
+        if (player != null) audio?.abandonAudioFocusRequest(focus)
         player = null
         _now.value = null
+        screenOn()
+        watchEar()
     }
 }

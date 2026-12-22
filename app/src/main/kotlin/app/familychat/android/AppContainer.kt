@@ -1,5 +1,13 @@
 package app.familychat.android
 
+import app.familychat.android.media.VoiceNotice
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import app.familychat.core.msg.author
+import app.familychat.core.msg.again
+import app.familychat.core.msg.followingVoice
+import app.familychat.protocol.AttachmentKind
 import app.familychat.core.media.PhotoEdit
 import app.familychat.core.media.SendQuality
 import app.familychat.android.sync.LiveLocationService
@@ -193,7 +201,38 @@ class AppContainer(private val app: Application) {
     }
     val chatLook = ChatLookSetting(app.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE), java.io.File(app.filesDir, "look"))
     val voiceRecorder = VoiceRecorder(app, files)
-    val voicePlayer = VoicePlayer()
+    val voicePlayer = VoicePlayer(app).also { p ->
+        p.onStarted = { t -> markPlayed(t.chatId, t.messageId) }
+        p.onFinished = { t, atEar -> playFollowing(t, atEar) }
+    }
+
+    private val voiceNotice = VoiceNotice(app)
+
+    /** This person has listened to a received voice message or watched a video note: its writer is told. */
+    fun markPlayed(chatId: String, messageId: String) {
+        scope.launch { runtime?.engine?.markPlayed(chatId, messageId) }
+    }
+
+    /** Plays the voice message [m] ([path]: its file), from [from] (0 to 1) if given; a tap on the one playing pauses it. */
+    fun playVoice(m: ChatMessage, path: String, from: Float? = null) {
+        soundNote.value = null
+        val loaded = voicePlayer.now.value
+        if (loaded?.path == path) { voicePlayer.toggle(path, loaded.track, from); return }
+        scope.launch(Dispatchers.Main) { voicePlayer.toggle(path, VoicePlayer.Track(m.peerUserId, m.id, voiceTitle(m)), from) }
+    }
+
+    private suspend fun voiceTitle(m: ChatMessage): String =
+        if (m.outgoing) app.getString(R.string.you)
+        else contacts.get(m.author(selfId.orEmpty()))?.displayName ?: app.getString(R.string.unknown_name)
+
+    /** A voice message has played to its end: if the next message in the chat is one too, it follows by itself. */
+    private fun playFollowing(t: VoicePlayer.Track, atEar: Boolean) {
+        scope.launch(Dispatchers.Main) {
+            val next = followingVoice(messages.messages(t.chatId).first(), t.messageId) ?: return@launch
+            val path = next.attachment?.localPath ?: return@launch
+            if (voicePlayer.now.value == null) voicePlayer.toggle(path, VoicePlayer.Track(next.peerUserId, next.id, voiceTitle(next)), atEar = atEar)
+        }
+    }
     /** Per chat: how many picked files are still being made ready (a photo shrunk, a video converted). */
     val preparing = MutableStateFlow<Map<String, Int>>(emptyMap())
     /** One-off messages for whichever screen is showing, as string resources. */
@@ -204,6 +243,11 @@ class AppContainer(private val app: Application) {
     }
 
     init {
+        // A voice message that plays on while the app is not on the screen gets a notification to pause and stop it.
+        scope.launch(Dispatchers.Main) {
+            combine(voicePlayer.now.map { it?.copy(positionMs = 0) }.distinctUntilChanged(), appOpen) { now, open -> now to open }
+                .collect { (now, open) -> voiceNotice.update(now, open) }
+        }
         scope.launch(Dispatchers.IO) {
             files.clearScratch()
             try {
@@ -319,6 +363,7 @@ class AppContainer(private val app: Application) {
     private suspend fun onRemoved() = lifecycleLock.withLock {
         val r = runtime ?: return@withLock
         runtime = null
+        withContext(Dispatchers.Main) { voicePlayer.stop() }
         changeLive { emptyList() }
         calls.detach()
         r.engine.stop()
@@ -484,8 +529,7 @@ class AppContainer(private val app: Application) {
                     val copy = try {
                         withContext(Dispatchers.IO) { files.newOutgoing("." + File(path).extension.ifEmpty { "bin" }).also { File(path).copyTo(it, overwrite = true) } }
                     } catch (e: java.io.IOException) { skipped = true; null } ?: continue
-                    val meta = OutgoingAttachment(a.kind, a.mime, a.fileName, a.width, a.height, a.durationMs, a.preview, a.round)
-                    sendOrRefuse({ copy.delete() }) { engine.sendAttachment(target, copy, meta, m.body, forwarded = true) }
+                    sendOrRefuse({ copy.delete() }) { engine.sendAttachment(target, copy, a.again(), m.body, forwarded = true) }
                 }
             }
             if (skipped) notices.tryEmit(R.string.forward_skipped)
@@ -520,6 +564,7 @@ class AppContainer(private val app: Application) {
     }
 
     suspend fun deleteChat(peerUserId: String) = runIn(scope) {   // in the app's scope: the screen asking for it closes at once
+        withContext(Dispatchers.Main) { voicePlayer.stopIn(peerUserId) }
         val kept = messages.localFiles(peerUserId)
         messages.deleteChat(peerUserId)
         chatPrefs.forget(peerUserId)
@@ -564,6 +609,7 @@ class AppContainer(private val app: Application) {
 
     /** Empties a chat on this phone. The other side keeps its copy; the chat stays in the list. */
     suspend fun clearChat(peerUserId: String, keepStarred: Boolean) = runIn(scope) {
+        withContext(Dispatchers.Main) { voicePlayer.stopIn(peerUserId) }
         val gone = messages.clearChat(peerUserId, keepStarred)
         withContext(Dispatchers.IO) { files.delete(gone) }
         notifier.cancel(peerUserId)

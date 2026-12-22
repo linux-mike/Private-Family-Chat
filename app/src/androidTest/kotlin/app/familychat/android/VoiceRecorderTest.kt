@@ -49,6 +49,22 @@ class VoiceRecorderTest {
             assertEquals("yes", r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO))
         } finally { r.release() }
         assertEquals(setOf(p.file), added())
+        // The shape of the sound goes with it: a fixed row of bars.
+        val bars = assertNotNull(app.familychat.core.media.Waveform.decode(p.meta.waveform))
+        assertEquals(app.familychat.core.media.Waveform.BARS, bars.size)
+    }
+
+    @Test
+    fun whileRecordingTheLoudnessCanBeWatched() {
+        assertTrue(recorder.levels().isEmpty())
+        assertTrue(recorder.start())
+        Thread.sleep(700)
+        val early = recorder.levels().size
+        assertTrue(early in 5..25, "about one reading every 50 ms: $early")
+        Thread.sleep(500)
+        assertTrue(recorder.levels().size > early)
+        recorder.cancel()
+        assertTrue(recorder.levels().isEmpty(), "thrown away with the recording")
     }
 
     @Test

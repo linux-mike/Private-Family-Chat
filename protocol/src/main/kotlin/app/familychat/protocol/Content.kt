@@ -36,6 +36,13 @@ data class Attachment(
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val round: Boolean = false,
+    /**
+     * A voice message's sound as a row of bars, one byte each (0 silent to 255 loudest), since 0.9.5. Older apps
+     * leave it aside and draw a plain line.
+     */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val waveform: B64? = null,
 ) {
     /** A copy that is safe to store and show, or null if the attachment cannot be used at all. */
     fun sanitized(): Attachment? {
@@ -54,6 +61,7 @@ data class Attachment(
             durationMs = durationMs?.takeIf { it in 0..MAX_DURATION_MS },
             preview = preview?.takeIf { decodedSize(it) in 1..MAX_PREVIEW_BYTES },
             round = round && kind == AttachmentKind.VIDEO,
+            waveform = waveform?.takeIf { kind == AttachmentKind.VOICE && decodedSize(it) in 1..MAX_WAVEFORM_BYTES },
         )
     }
 
@@ -167,6 +175,7 @@ sealed interface Content {
                 RSVP -> takeIf { value.isEmpty() || value == GOING || value == MAYBE || value == NOT_GOING }
                 CANCEL -> copy(value = "")
                 MOVED -> takeIf { value.isEmpty() || positionOf(value) != null }
+                PLAYED -> copy(value = "")
                 else -> null
             }
         }
@@ -207,6 +216,8 @@ sealed interface Content {
             const val CANCEL = "cancel"
             /** The writer of a live place is somewhere else now ([position]), or has stopped sharing (empty). */
             const val MOVED = "moved"
+            /** Since 0.9.5: the sender has listened to this voice message, or watched this video note. Goes to its writer only. */
+            const val PLAYED = "played"
             fun moved(p: Position?): String = if (p == null) "" else listOfNotNull(p.lat, p.lon, p.accuracy).joinToString(",")
             fun vote(picked: Set<Int>): String = picked.sorted().joinToString(",")
             /** One emoji; some are many characters long (a family of four, a flag). */
