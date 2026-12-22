@@ -262,7 +262,7 @@ class GroupCallEndToEndTest {
         eventually { assertEquals(true, a.call?.members?.firstOrNull { it.userId == c.userId }?.camera) }
     }
 
-    @Test fun `in a one-to-one call a group call does not ring but is missed, and in a group call a caller hears busy`() = server {
+    @Test fun `in a one-to-one call a group call does not ring but is missed, and in a group call a caller waits`() = server {
         val (g, all) = family("A", "B", "C"); val (a, b, c) = all
         val (x) = people("X")
         assertTrue(x.calls.call(c.userId, video = false))
@@ -275,11 +275,16 @@ class GroupCallEndToEndTest {
         eventually { assertEquals(listOf(false to CallOutcome.MISSED), c.callLines(g)) }
         assertEquals(CallPhase.ACTIVE, c.phase); assertNull(c.call?.groupId, "the one-to-one call goes on untouched")
         eventually { assertEquals(setOf(a.userId, b.userId), c.running(g)?.members) }
+        // the group's call has waited there: with the other call over, it rings
+        x.calls.hangUp(); eventually { assertEquals(CallPhase.RINGING_HERE, c.phase); assertEquals(g.id, c.call?.groupId) }
+        c.calls.decline()
         // the other way round
-        x.calls.hangUp(); eventually { assertEquals(CallPhase.ENDED, c.phase) }
         assertTrue(x.calls.call(a.userId, video = false))
-        eventually { assertEquals(CallEnd.BUSY, x.call?.end) }
+        eventually { assertEquals(x.userId, a.calls.callWaiting.value?.peerUserId); assertEquals(CallPhase.RINGING_THERE, x.phase) }
         together(a, b)
+        a.calls.acceptWaiting()
+        eventually { assertEquals(CallPhase.ACTIVE, a.phase); assertEquals(x.userId, a.call?.peerUserId); assertNull(a.call?.groupId) }
+        eventually { assertEquals(CallPhase.ENDED, b.phase) }
     }
 
     @Test fun `each person's camera shows on the others`() = server {

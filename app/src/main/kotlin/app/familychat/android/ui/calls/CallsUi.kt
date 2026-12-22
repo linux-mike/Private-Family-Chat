@@ -7,7 +7,7 @@ import app.familychat.protocol.groupIdOf
 import app.familychat.protocol.isGroupChat
 import app.familychat.android.ui.groups.GroupAvatar
 import app.familychat.android.call.groupCallBar
-import app.familychat.android.call.StartGroupCallDialog
+import app.familychat.android.call.StartGroupCall
 import app.familychat.android.call.GroupCallBar
 import android.content.Context
 import androidx.compose.foundation.background
@@ -143,7 +143,7 @@ fun CallsList(modifier: Modifier = Modifier, onOpenChat: (String) -> Unit) {
     val selfId = c.selfId.orEmpty()
     var askGroup by remember { mutableStateOf<Triple<String, String, Boolean>?>(null) }   // group, its name, with video
     askGroup?.let { (groupId, groupName, video) ->
-        StartGroupCallDialog(groupName, video, onDismiss = { askGroup = null }) { askGroup = null; CallActivity.callGroup(context, groupId, video) }
+        StartGroupCall(groupId, groupName, video) { askGroup = null }
     }
     val list = calls
     if (list != null && list.isEmpty()) {

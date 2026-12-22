@@ -60,7 +60,7 @@ import androidx.compose.ui.window.PopupProperties
 import app.familychat.core.msg.quote
 import kotlinx.coroutines.delay
 import app.familychat.android.call.groupCallBar
-import app.familychat.android.call.StartGroupCallDialog
+import app.familychat.android.call.StartGroupCall
 import app.familychat.android.call.GroupCallBar
 import app.familychat.android.call.GroupCallBanner
 import app.familychat.android.ui.calls.CallLine
@@ -428,7 +428,7 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
         }
     }
     askGroupCall?.let { video ->
-        StartGroupCallDialog(name, video, onDismiss = { askGroupCall = null }) { askGroupCall = null; groupId?.let { CallActivity.callGroup(context, it, video) } }
+        groupId?.let { StartGroupCall(it, name, video) { askGroupCall = null } }
     }
 
     val wallpaper by c.chatLook.wallpaper.collectAsStateWithLifecycle()

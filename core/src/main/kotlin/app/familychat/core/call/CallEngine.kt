@@ -13,7 +13,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -48,6 +50,8 @@ class CallEngine(
     internal val groupMembers: suspend (groupId: String) -> List<String>? = { null },
     /** Keeps the line for the chat in place of the one already kept for that call. */
     internal val replace: suspend (ChatMessage) -> Unit = record,
+    /** Sends a reaction or a raised hand to one person in the call, now or not at all. */
+    internal val sendExtra: suspend (toUserId: String, change: Content.Change) -> Boolean = { _, _ -> false },
 ) : CallSignals {
     /** How long a call rings before the caller's phone gives up. */
     @Volatile var ringMs: Long = 45_000
@@ -63,6 +67,27 @@ class CallEngine(
     internal val _state = MutableStateFlow<CallState?>(null)
     /** The call this phone is in; after it ends, the ended call until the next one begins or [clear]. */
     val state: StateFlow<CallState?> = _state
+
+    internal val _callWaiting = MutableStateFlow<CallState?>(null)
+    /**
+     * Someone calls while this phone is in a call: their call waits here ("call waiting"). It can be taken — the
+     * running call then ends — or turned away; left alone it becomes a missed call.
+     */
+    val callWaiting: StateFlow<CallState?> = _callWaiting
+    internal val _reactions = MutableSharedFlow<CallReaction>(extraBufferCapacity = 64)
+    /** Emoji sent into the call this phone is in, this phone's own included. */
+    val reactions: SharedFlow<CallReaction> = _reactions
+
+    /** The call that waits: as it is shown, and — a person's call — what is needed to answer it. */
+    internal class Knock(val state: CallState, val offer: String?, val at: Long) {
+        val candidates = ArrayList<IceCandidateWire>()
+        var timer: Job? = null
+    }
+    internal var knock: Knock? = null
+    /** Emoji are not sent faster than this, and from one person not shown faster than a third of it: a flood is thinned out. */
+    @Volatile var reactionGapMs: Long = 300
+    private var reactedAt = 0L
+    private val heardAt = HashMap<String, Long>()
 
     private val lock = Mutex()
     internal val current get() = _state.value?.takeUnless { it.over }
@@ -125,13 +150,141 @@ class CallEngine(
      * Calls a whole group — or, if a call is running in that group, joins it. False if this phone is in a call
      * already, or is not in that group.
      */
-    suspend fun callGroup(groupId: String, video: Boolean): Boolean = whole { group.start(groupId, video) }
+    suspend fun callGroup(groupId: String, video: Boolean, ring: Set<String>? = null): Boolean = whole { group.start(groupId, video, ring) }
+
+    /** Ends the call this phone is in and takes the one that waits. */
+    suspend fun acceptWaiting(camera: Boolean = true): Unit = whole { takeKnock(camera) }
+    /** Turns the waiting call away; the call this phone is in goes on. */
+    suspend fun declineWaiting(): Unit = whole { refuseKnock() }
+
+    /** A call waits on this phone from now on; left alone it stops by itself, as a ringing one does. */
+    internal fun knocks(k: Knock) {
+        knock = k
+        _callWaiting.value = k.state
+        k.timer = after(ringMs + ringMs / 3, { k.timer = null }) {
+            if (knock === k) {
+                dropKnock()
+                if (k.state.groupId == null) keep(k.state.callId, k.state.peerUserId, false, CallRecord(k.state.video, CallOutcome.MISSED), k.at)
+            }
+        }
+    }
+
+    internal fun dropKnock() {
+        knock?.timer?.cancel()
+        knock = null
+        _callWaiting.value = null
+    }
+
+    /** [camera] false: without this phone's camera, also if the call has pictures. */
+    private suspend fun takeKnock(camera: Boolean = true) {
+        val k = knock ?: return
+        dropKnock()
+        val c = current
+        if (c != null) {
+            if (c.groupId != null) group.leave()
+            else {
+                val ringing = c.phase == CallPhase.RINGING_HERE
+                signal(c.peerUserId, CallSignal.HANGUP, c.callId, reason = if (ringing) HangupReason.DECLINED else HangupReason.ENDED)
+                finish(if (ringing) CallEnd.DECLINED else CallEnd.HUNG_UP)
+            }
+        }
+        val groupId = k.state.groupId
+        if (groupId != null) { group.joinRunning(groupId, if (camera) null else false); return }
+        _state.value = if (camera) k.state else k.state.copy(camera = false)
+        remoteOffer = k.offer
+        mediaOpen = false; earlyCandidates.clear(); earlyCandidates += k.candidates
+        answer()
+    }
+
+    private suspend fun refuseKnock() {
+        val k = knock ?: return
+        dropKnock()
+        // A group's call is not told (as when it rings and is declined): it goes on for the others and can still be joined.
+        if (k.state.groupId != null) return
+        signal(k.state.peerUserId, CallSignal.HANGUP, k.state.callId, reason = HangupReason.DECLINED)
+        keep(k.state.callId, k.state.peerUserId, false, CallRecord(k.state.video, CallOutcome.DECLINED), k.at)
+    }
+
+    /** The call this phone was in is over, and another one waits: now it rings like any call. */
+    private fun ringKnock() {
+        val k = knock ?: return
+        dropKnock()
+        if (k.state.groupId != null) { group.ringWaiting(k.state); return }
+        _state.value = k.state
+        remoteOffer = k.offer
+        mediaOpen = false; earlyCandidates.clear(); earlyCandidates += k.candidates
+        ringJob = after(ringMs + ringMs / 3, { ringJob = null }) {
+            val now = current
+            if (now?.callId == k.state.callId && now.phase == CallPhase.RINGING_HERE) finish(CallEnd.MISSED)
+        }
+    }
+
+    /**
+     * Sends an emoji into the call. False if nobody got it: this phone is in no call where anyone would see it, it is
+     * no emoji, the last one was a moment ago, or there is no connection to send it over.
+     */
+    suspend fun react(emoji: String): Boolean = whole {
+        val c = current
+        val e = emoji.trim()
+        val now = clock()
+        if (c == null || c.phase != CallPhase.ACTIVE || !app.familychat.protocol.isCallEmoji(e) || now - reactedAt in 0 until reactionGapMs) false
+        else {
+            var sent = false
+            for (p in if (c.groupId != null) group.others() else listOf(c.peerUserId)) if (extra(p, Content.Change.CALL_REACTION, c, e)) sent = true
+            if (sent) { reactedAt = now; _reactions.tryEmit(CallReaction(c.callId, selfUserId, e, now)) }
+            sent
+        }
+    }
+
+    /**
+     * Raises or lowers this phone's hand in a group's call. Whoever cannot be told now (no connection to the server
+     * for a moment) is told when it is back.
+     */
+    suspend fun setHand(up: Boolean): Unit = whole {
+        val c = current
+        if (c != null && c.groupId != null && c.hand != up && (c.phase == CallPhase.ACTIVE || c.phase == CallPhase.CONNECTING)) {
+            _state.value = c.copy(hand = up)
+            group.tellHand()
+        }
+    }
+
+    internal suspend fun extra(toUserId: String, kind: String, c: CallState, value: String): Boolean = try {
+        sendExtra(toUserId, Content.Change(UUID.randomUUID().toString(), c.callId, kind, value, clock(), c.groupId))
+    } catch (e: CancellationException) { throw e } catch (e: Exception) { false }
+
+    override suspend fun onExtra(fromUserId: String, change: Content.Change) {
+        val x = change.sanitized() ?: return
+        if (fromUserId == selfUserId) return
+        lock.withLock {
+            val c = current ?: return
+            // Only someone who is in this very call with this phone is heard.
+            if (c.callId != x.messageId || c.groupId != x.groupId) return
+            val inIt = if (c.groupId != null) group.connectedTo(fromUserId) else c.peerUserId == fromUserId && c.phase == CallPhase.ACTIVE
+            if (!inIt) return
+            when (x.kind) {
+                Content.Change.CALL_REACTION -> {
+                    val now = clock()
+                    val last = heardAt[fromUserId]
+                    if (last != null && now - last in 0 until reactionGapMs / 3) return
+                    if (heardAt.size > 64) heardAt.clear()
+                    heardAt[fromUserId] = now
+                    _reactions.tryEmit(CallReaction(c.callId, fromUserId, x.value, now))
+                }
+                Content.Change.CALL_HAND -> group.hand(fromUserId, x.value == "1")
+            }
+        }
+    }
 
     /** Joins the call that is running in a group. False if there is none (any more), or this phone is in a call. */
     suspend fun joinGroup(groupId: String, video: Boolean? = null): Boolean = whole { group.joinRunning(groupId, video) }
 
     /** Answers the call that is ringing here. */
-    suspend fun accept(): Unit = whole { if (current?.groupId != null) group.accept() else answer() }
+    suspend fun accept(): Unit = whole {
+        val c = current
+        // The same button, on the notification, takes a call that waits: nothing rings here that it could mean.
+        if (c?.phase != CallPhase.RINGING_HERE && knock != null) takeKnock()
+        else if (c?.groupId != null) group.accept() else answer()
+    }
 
     private suspend fun answer() {
         val c = current ?: return
@@ -151,7 +304,8 @@ class CallEngine(
     /** Turns down the call that is ringing here. */
     suspend fun decline(): Unit = whole {
         val c = current
-        if (c?.groupId != null) group.decline()
+        if (c?.phase != CallPhase.RINGING_HERE && knock != null) refuseKnock()
+        else if (c?.groupId != null) group.decline()
         else if (c != null && c.phase == CallPhase.RINGING_HERE) {
             signal(c.peerUserId, CallSignal.HANGUP, c.callId, reason = HangupReason.DECLINED)
             finish(CallEnd.DECLINED)
@@ -194,8 +348,18 @@ class CallEngine(
             }
             val c = current
             if (c == null || c.groupId != null || c.callId != s.callId || c.peerUserId != fromUserId) {
-                // Not about the call this phone is in. The only thing it can still mean: a call that waited on the
-                // server was given up by the one who made it.
+                // Not about the call this phone is in. It may be about the one that waits here: its caller gives up,
+                // or says more about how to be reached.
+                val k = knock
+                if (k != null && k.state.groupId == null && k.state.callId == s.callId && k.state.peerUserId == fromUserId) {
+                    when (s.signal) {
+                        CallSignal.HANGUP -> { dropKnock(); keep(s.callId, fromUserId, false, CallRecord(k.state.video, CallOutcome.MISSED), k.at) }
+                        CallSignal.ICE -> if (k.candidates.size < MAX_EARLY_CANDIDATES) k.candidates += s.candidates
+                        else -> Unit
+                    }
+                    return
+                }
+                // Or: a call that waited on the server was given up by the one who made it.
                 val w = waiting[s.callId]
                 if (w != null && w.fromUserId == fromUserId) when (s.signal) {
                     CallSignal.HANGUP -> { waiting.remove(s.callId); missed(fromUserId, w.offer, w.serverTimestamp) }
@@ -248,6 +412,8 @@ class CallEngine(
             else offered(w.fromUserId, w.offer, w.candidates, w.serverTimestamp)
         }
         group.backlogDone()
+        // The connection to the server is (back) there: a hand that could not be reported while it was away.
+        group.tellHand()
     }
 
     /** Someone calls this phone, now. */
@@ -256,6 +422,15 @@ class CallEngine(
         if (c != null) {
             val mineUnanswered = c.groupId == null && c.outgoing && c.peerUserId == fromUserId && (c.phase == CallPhase.CALLING || c.phase == CallPhase.RINGING_THERE)
             if (!mineUnanswered) {
+                // In a call: the new one waits, and its caller hears it ring. One at a time; and while a call still
+                // rings here there is nothing to choose between yet.
+                if (c.phase != CallPhase.RINGING_HERE && knock == null) {
+                    val k = Knock(CallState(s.callId, fromUserId, outgoing = false, video = s.video, phase = CallPhase.RINGING_HERE, startedAt = at), s.sdp, at)
+                    k.candidates += early
+                    knocks(k)
+                    signal(fromUserId, CallSignal.RINGING, s.callId)
+                    return
+                }
                 signal(fromUserId, CallSignal.HANGUP, s.callId, reason = HangupReason.BUSY)
                 missed(fromUserId, s, at)
                 return
@@ -319,7 +494,7 @@ class CallEngine(
         if (mediaOpen) media.close(c.callId)
         mediaOpen = false; remoteOffer = null; earlyCandidates.clear()
         _state.value = c.copy(phase = CallPhase.ENDED, end = end)
-        if (c.groupId != null) { group.finished(c, end); return }
+        if (c.groupId != null) { group.finished(c, end); ringKnock(); return }
         val outcome = when {
             c.connectedAt != null -> CallOutcome.ANSWERED
             c.outgoing -> when (end) {
@@ -339,6 +514,7 @@ class CallEngine(
         }
         val seconds = c.connectedAt?.let { ((clock() - it) / 1000).coerceIn(0, Int.MAX_VALUE.toLong()).toInt() } ?: 0
         keep(c.callId, c.peerUserId, c.outgoing, CallRecord(c.video, outcome, seconds), c.startedAt)
+        ringKnock()
     }
 
     /** A call that never rang here; [at] is when it was made (it may have waited on the server for hours). */

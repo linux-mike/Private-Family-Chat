@@ -74,7 +74,8 @@ class CallNotifier(private val context: Context, private val container: AppConta
     private fun act(action: String) = PendingIntent.getBroadcast(context, 0,
         Intent(context, CallActionReceiver::class.java).setAction(action), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
-    fun incoming(s: CallState) {
+    /** [waiting]: it does not ring — this phone is in a call, and this one waits. It then takes no screen of its own. */
+    fun incoming(s: CallState, waiting: Boolean = false) {
         if (!granted(context, Manifest.permission.POST_NOTIFICATIONS) && Build.VERSION.SDK_INT >= 33) return
         main.launch {
             val who = with(s)
@@ -82,19 +83,28 @@ class CallNotifier(private val context: Context, private val container: AppConta
                 else context.getString(if (s.video) R.string.call_incoming_video else R.string.call_incoming_voice)
             // Still ringing? Looking up the name took a moment.
             val now = container.calls.state.value
-            if (now?.callId != s.callId || now.phase != CallPhase.RINGING_HERE) return@launch
+            if (waiting) { if (container.calls.waiting.value?.callId != s.callId) return@launch }
+            else if (now?.callId != s.callId || now.phase != CallPhase.RINGING_HERE) return@launch
             val n = NotificationCompat.Builder(context, CH_INCOMING)
                 .setSmallIcon(R.drawable.ic_stat_chat)
                 .setColor(ContextCompat.getColor(context, R.color.royal_blue))
                 .setContentTitle(who.name)
                 .setContentText(text)
-                .setStyle(NotificationCompat.CallStyle.forIncomingCall(who, act(CallActionReceiver.DECLINE), screen(CallActivity.ACTION_ACCEPT, 1)).setIsVideo(s.video))
+                .apply {
+                    // Android's own look for a ringing call is only for one that takes the screen (or belongs to a
+                    // running service): Android 12 and later refuse it otherwise. A call that waits takes no screen,
+                    // so it is a plain notification with the same two choices.
+                    if (waiting) {
+                        addAction(0, context.getString(R.string.call_decline), act(CallActionReceiver.DECLINE))
+                        addAction(0, context.getString(R.string.call_waiting_accept), screen(CallActivity.ACTION_ACCEPT, 1))
+                    } else setStyle(NotificationCompat.CallStyle.forIncomingCall(who, act(CallActionReceiver.DECLINE), screen(CallActivity.ACTION_ACCEPT, 1)).setIsVideo(s.video))
+                }
                 .setCategory(NotificationCompat.CATEGORY_CALL)
                 .setPriority(NotificationCompat.PRIORITY_MAX)
                 .setOngoing(true).setAutoCancel(false).setOnlyAlertOnce(true)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setContentIntent(screen())
-                .setFullScreenIntent(screen(), true)
+                .apply { if (!waiting) setFullScreenIntent(screen(), true) }
                 .build()
             @Suppress("MissingPermission")
             runCatching { nm.notify(INCOMING_ID, n) }
@@ -210,11 +220,14 @@ class CallActionReceiver : BroadcastReceiver() {
         when (intent.action) {
             DECLINE -> calls.decline()
             HANG_UP -> calls.hangUp()
+            MUTE -> calls.media.setMuted(!calls.media.muted.value)
         }
     }
 
     companion object {
         const val DECLINE = "app.familychat.android.CALL_DECLINE"
         const val HANG_UP = "app.familychat.android.CALL_HANG_UP"
+        /** The microphone button of the small window: off, or on again. */
+        const val MUTE = "app.familychat.android.CALL_MUTE"
     }
 }

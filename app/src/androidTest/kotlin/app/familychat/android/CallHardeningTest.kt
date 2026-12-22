@@ -64,6 +64,15 @@ class CallHardeningTest {
         assertFalse(CallActivity.startsCall(CallActivity.intent(app), restored = false))
     }
 
+    /** The same for "accept": since a call can wait behind a running one, an answer nobody gave would end that one. */
+    @Test fun anAnswerReplayedFromTheListOfRecentAppsIsNoAnswer() {
+        fun answer() = CallActivity.intent(app).setAction(CallActivity.ACTION_ACCEPT)
+        assertTrue(CallActivity.answersCall(answer(), restored = false))
+        assertFalse(CallActivity.answersCall(answer(), restored = true))
+        assertFalse(CallActivity.answersCall(answer().addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY), restored = false))
+        assertFalse(CallActivity.answersCall(CallActivity.intent(app), restored = false))
+    }
+
     /** The app was killed while a call rang or ran: its notification stays, and its buttons do nothing any more. */
     @Test fun aCallNotificationLeftBehindByAnAppThatDiedIsCleared() {
         if (android.os.Build.VERSION.SDK_INT >= 33) grant(android.Manifest.permission.POST_NOTIFICATIONS)

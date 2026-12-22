@@ -192,13 +192,17 @@ class TestClient(
     val events = CopyOnWriteArrayList<EngineEvent>()
     val media = FakeCallMedia()
     val calls = app.familychat.core.call.CallEngine(account.userId, engine::sendCallSignal, media, engine::recordCall, scope,
-        sendGroup = engine::sendGroupCall, groupMembers = { id -> groups.group(id)?.members?.map { it.userId } }, replace = engine::replaceCall)
+        sendGroup = engine::sendGroupCall, groupMembers = { id -> groups.group(id)?.members?.map { it.userId } }, replace = engine::replaceCall,
+        sendExtra = engine::sendCallExtra)
+    /** The emoji that were sent into this phone's calls, as it saw them. */
+    val reactions = CopyOnWriteArrayList<app.familychat.core.call.CallReaction>()
     /** Every state the call logic went through, in order. */
     val callStates = CopyOnWriteArrayList<app.familychat.core.call.CallState>()
 
     fun start() {
         scope.launch { engine.events.collect { events += it } }
         scope.launch { calls.state.collect { if (it != null) callStates += it } }
+        scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { calls.reactions.collect { reactions += it } }
         engine.calls = calls
         calls.start()
         engine.start()
@@ -258,6 +262,8 @@ class FakeCallMedia : app.familychat.core.call.CallMedia {
     val locals = CopyOnWriteArrayList<String>()
     val offered = CopyOnWriteArrayList<String>()
     val accepted = CopyOnWriteArrayList<String>()
+    /** For each offer accepted: whether this phone's camera was on from the start. */
+    val acceptedWithCamera = java.util.concurrent.CopyOnWriteArrayList<Boolean>()
     val dropped = CopyOnWriteArrayList<String>()
     override suspend fun startLocal(callId: String, video: Boolean) { locals += callId }
     override fun closePeer(callId: String, peerUserId: String) { dropped += peerUserId }
@@ -273,7 +279,7 @@ class FakeCallMedia : app.familychat.core.call.CallMedia {
         return "offer-sdp"
     }
     override suspend fun acceptOffer(callId: String, peerUserId: String, sdp: String, video: Boolean): String {
-        log += "accept:$sdp"; accepted += peerUserId
+        log += "accept:$sdp"; accepted += peerUserId; acceptedWithCamera += video
         _events.emit(app.familychat.core.call.MediaEvent.LocalCandidates(callId, peerUserId, mine("callee")))
         if (connects) _events.emit(app.familychat.core.call.MediaEvent.Connected(callId, peerUserId))
         return "answer-sdp"

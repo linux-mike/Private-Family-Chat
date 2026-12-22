@@ -155,6 +155,33 @@ fun cleanMentions(raw: List<String>?): List<String> = raw.orEmpty().asSequence()
 /** OFFER starts a call, RINGING says the other phone rings, MEDIA that the sender's camera went on or off. */
 @Serializable enum class CallSignal { OFFER, RINGING, ANSWER, ICE, MEDIA, HANGUP }
 
+/** An emoji sent into a call is one emoji: the longest of them (a family, a flag with its region) fit. */
+const val MAX_CALL_REACTION_CHARS = 32
+/** An emoji sent into a call is at most this many picture signs (a family of four is one emoji made of four). */
+const val MAX_CALL_REACTION_SIGNS = 4
+
+/**
+ * Whether [s] may be sent into a call as an emoji: one to four picture signs with what belongs to them (skin tones,
+ * the joiner that makes one emoji of several) and nothing else — no letters, no spaces or lines, nothing that turns
+ * the writing direction around. What is shown large on everyone's call screen is kept to that.
+ */
+fun isCallEmoji(s: String): Boolean {
+    if (s.isEmpty() || s.length > MAX_CALL_REACTION_CHARS) return false
+    var signs = 0
+    var i = 0
+    while (i < s.length) {
+        val cp = s.codePointAt(i)
+        i += Character.charCount(cp)
+        when {
+            // The picture variant mark, the joiner and the skin tones only ever follow a sign.
+            cp == 0xFE0F || cp == 0x200D || cp in 0x1F3FB..0x1F3FF -> if (signs == 0) return false
+            Character.getType(cp) == Character.OTHER_SYMBOL.toInt() -> signs++
+            else -> return false
+        }
+    }
+    return signs in 1..MAX_CALL_REACTION_SIGNS
+}
+
 @Serializable enum class HangupReason { ENDED, DECLINED, BUSY, NO_ANSWER, FAILED }
 
 /** One way to reach a phone, as WebRTC describes it. */
@@ -221,6 +248,8 @@ sealed interface Content {
                 JOIN -> takeIf { groupId == null && GROUP.matches(messageId) && value.length in 16..64 }
                 JOIN_REFUSED -> takeIf { groupId == null && GROUP.matches(messageId) }?.copy(value = "")
                 HISTORY -> takeIf { groupId != null && value.length <= MAX_HISTORY_CHARS }
+                CALL_REACTION -> takeIf { GROUP.matches(messageId) && isCallEmoji(value) }
+                CALL_HAND -> takeIf { GROUP.matches(messageId) && groupId != null }?.copy(value = if (value == "1") "1" else "")
                 else -> null
             }
         }
@@ -245,6 +274,13 @@ sealed interface Content {
         }
         private fun untilOf(v: String): Long? = v.takeIf { it.length in 1..15 && it.all { ch -> ch in '0'..'9' } }?.toLong()
         companion object {
+            /**
+             * Since 0.11.0, as is the next: an emoji sent into a call. [messageId] is the call, [value] the emoji.
+             * Not about a message and not kept: whoever is not in that call (any more) leaves it aside.
+             */
+            const val CALL_REACTION = "creact"
+            /** A hand raised ([value] "1") or lowered (empty) in a group's call; [messageId] is the call. */
+            const val CALL_HAND = "chand"
             const val REACT = "react"
             const val EDIT = "edit"
             const val DELETE = "delete"

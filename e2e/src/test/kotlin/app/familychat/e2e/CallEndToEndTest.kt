@@ -154,19 +154,6 @@ class CallEndToEndTest {
         assertTrue(a.calls.call(b.userId, video = false), "and the phone can call again")
     }
 
-    @Test fun `someone calling a person who is in a call hears busy, and the call goes on`() = server {
-        val (a, b, c) = people("A", "B", "C")
-        talking(a, b)
-        c.calls.call(b.userId, video = false)
-        eventually { assertEquals(CallEnd.BUSY, c.call?.end) }
-        assertEquals(CallPhase.ACTIVE, b.phase); assertEquals(a.userId, b.call?.peerUserId)
-        eventually {
-            assertEquals(listOf(true to CallRecord(false, CallOutcome.BUSY)), c.callsWith(b))
-            assertEquals(listOf(false to CallRecord(false, CallOutcome.MISSED)), b.callsWith(c))
-        }
-        assertFalse(b.calls.call(c.userId, video = false), "and a phone in a call cannot start another")
-    }
-
     @Test fun `two people calling each other at the same moment end up in one call`() = server {
         val (a, b) = people("A", "B")
         coroutineScope {

@@ -17,6 +17,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import app.familychat.core.call.CallReaction
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
 
 /**
  * Calls as the phone experiences them: joins the call logic ([CallEngine]) to ringing, tones, the loudspeaker,
@@ -39,6 +42,11 @@ class Calls(private val app: Application, private val container: AppContainer) {
     val state = MutableStateFlow<CallState?>(null)
     /** The calls known to be running in this phone's groups, by group: they can be joined. */
     val ongoing = MutableStateFlow<Map<String, GroupCallInfo>>(emptyMap())
+    /** Someone calls while this phone is in a call: their call, waiting to be taken or turned away. */
+    val waiting = MutableStateFlow<CallState?>(null)
+    private val _reactions = MutableSharedFlow<CallReaction>(extraBufferCapacity = 32)
+    /** Emoji sent into the call this phone is in, its own included. */
+    val reactions: SharedFlow<CallReaction> = _reactions
 
     private val main = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var engine: CallEngine? = null
@@ -46,6 +54,7 @@ class Calls(private val app: Application, private val container: AppContainer) {
     internal val signals: app.familychat.core.call.CallSignals? get() = engine
     private var watching: Job? = null
     private var watchingGroups: Job? = null
+    private var watchingMore: Job? = null
 
     fun attach(e: CallEngine) {
         engine = e
@@ -56,25 +65,52 @@ class Calls(private val app: Application, private val container: AppContainer) {
             e.state.collect { s -> state.value = s; runCatching { react(last, s) }; last = s }
         }
         watchingGroups = main.launch { e.ongoing.collect { ongoing.value = it } }
+        watchingMore = main.launch {
+            launch { e.reactions.collect { _reactions.tryEmit(it) } }
+            var last: CallState? = null
+            e.callWaiting.collect { k -> waiting.value = k; runCatching { knocked(last, k) }; last = k }
+        }
     }
 
     /** The account is gone from this phone: end whatever is going on. */
     suspend fun detach() {
         runCatching { engine?.hangUp() }
-        watching?.cancel(); watching = null; watchingGroups?.cancel(); watchingGroups = null; engine = null
-        main.launch { quiet(); state.value = null; ongoing.value = emptyMap() }
+        watching?.cancel(); watching = null; watchingGroups?.cancel(); watchingGroups = null; watchingMore?.cancel(); watchingMore = null; engine = null
+        main.launch { quiet(); state.value = null; ongoing.value = emptyMap(); waiting.value = null }
     }
 
     /** Calls someone. False if this phone is in a call already or there is no connection to the server. */
     suspend fun call(peerUserId: String, video: Boolean): Boolean = engine?.call(peerUserId, video) ?: false
     /** Calls a group — everyone in it rings — or joins the call that is running in it. False as for [call]. */
-    suspend fun callGroup(groupId: String, video: Boolean): Boolean = engine?.callGroup(groupId, video) ?: false
+    suspend fun callGroup(groupId: String, video: Boolean, ring: Set<String>? = null): Boolean = engine?.callGroup(groupId, video, ring) ?: false
     /** Joins the call that is running in a group, and only that: false if it is over (nobody is made to ring). */
     suspend fun joinGroup(groupId: String, video: Boolean): Boolean = engine?.joinGroup(groupId, video) ?: false
     fun accept() { container.scope.launch { engine?.accept() } }
     fun decline() { container.scope.launch { engine?.decline() } }
     fun hangUp() { container.scope.launch { engine?.hangUp() } }
     fun setCamera(on: Boolean) { container.scope.launch { engine?.setCamera(on) } }
+    /** Ends the call this phone is in and takes the one that waits; [camera]: with this phone's camera, if that call has pictures. */
+    fun acceptWaiting(camera: Boolean) { container.scope.launch { engine?.acceptWaiting(camera) } }
+    fun declineWaiting() { container.scope.launch { engine?.declineWaiting() } }
+    /** Sends an emoji into the call. */
+    fun react(emoji: String) { container.scope.launch { engine?.react(emoji) } }
+    /** Raises or lowers this phone's hand in a group's call. */
+    fun setHand(up: Boolean) { container.scope.launch { engine?.setHand(up) } }
+
+    /** A call began to wait here, or stopped. */
+    private fun knocked(before: CallState?, k: CallState?) {
+        if (k == null) {
+            audio.stopKnock()
+            // (If it rings now — the running call ended first — the notification is the ringing call's.)
+            if (state.value?.phase != CallPhase.RINGING_HERE) notifier.cancelIncoming()
+            return
+        }
+        if (before?.callId == k.callId) return
+        val phase = state.value?.phase
+        if (phase == CallPhase.ACTIVE || phase == CallPhase.CONNECTING) audio.knock()
+        // On the call screen it shows there; anywhere else Android shows it, with the same two choices.
+        if (!CallActivity.showsCall) notifier.incoming(k, waiting = true)
+    }
     fun dismiss() { engine?.clear() }
 
     private fun react(before: CallState?, s: CallState?) {
@@ -89,6 +125,10 @@ class Calls(private val app: Application, private val container: AppContainer) {
         val entered = before == null || before.over || before.callId != s.callId || before.phase == CallPhase.RINGING_HERE
         when (s.phase) {
             CallPhase.RINGING_HERE -> {
+                // A call that waited rings the moment the running one is over: the phone's sound is still set for
+                // talking then (it is given back a moment after a call, see [ended]) — and a ringtone played like
+                // that comes out of the earpiece, quietly.
+                if (before != null && before.callId != s.callId) audio.end()
                 audio.ring()
                 // With the app open the call screen comes up by itself; otherwise Android shows it (over the lock
                 // screen, or as a banner on top of whatever is on screen).
@@ -103,15 +143,22 @@ class Calls(private val app: Application, private val container: AppContainer) {
             }
             CallPhase.RINGING_THERE -> { audio.begin(s.camera); if (before?.phase != CallPhase.RINGING_THERE) audio.ringback(); if (entered) CallService.start(app) }
             CallPhase.CONNECTING, CallPhase.ACTIVE -> {
-                audio.stopRinging(); audio.stopTone()
-                notifier.cancelIncoming()
+                // Only on getting here: later news of the same call (a camera, someone joining) must not silence or
+                // hide a caller who waits.
+                val moved = before?.callId != s.callId || before.phase != s.phase
+                val knock = waiting.value
+                if (moved) { audio.stopRinging(); audio.stopTone(); if (knock == null) notifier.cancelIncoming() }
                 audio.begin(s.camera)
+                // (A call taken while another ran finds the sound already taken — for a voice call, perhaps.)
+                if (entered && s.camera) audio.loud()
+                // Someone who began to wait while it still rang at the other end is heard from now on.
+                if (moved && knock != null) audio.knock()
                 if (entered) CallService.start(app)
             }
             CallPhase.ENDED -> Unit
         }
         // A camera that goes on moves the sound to the loudspeaker: nobody holds a video call to the ear.
-        if (s.camera && before?.callId == s.callId && !before.camera) audio.setSpeaker(true)
+        if (s.camera && before?.callId == s.callId && !before.camera) audio.loud()
     }
 
     private fun ended(before: CallState?, s: CallState) {

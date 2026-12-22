@@ -156,6 +156,14 @@ class MessageEngine(
         }
     }
 
+    /** A reaction or a raised hand, to one person in the call: now or not at all, like the signals of the call. */
+    suspend fun sendCallExtra(toUserId: String, change: Content.Change): Boolean = withContext(dispatcher) {
+        if (connection.state.value != ConnState.CONNECTED) return@withContext false
+        sendLock.withLock {
+            try { sendEncrypted(toUserId, change, "c:${change.id}") } catch (e: ApiCallException) { false } catch (e: IOException) { false }
+        }
+    }
+
     /** News about a group's call, to one member of the group. */
     suspend fun sendGroupCall(toUserId: String, signal: Content.GroupCall): Boolean = withContext(dispatcher) {
         if (connection.state.value != ConnState.CONNECTED) return@withContext false
@@ -1384,7 +1392,11 @@ class MessageEngine(
                 when (val c = r.content) {
                     is Content.Text -> if (c.groupId != null) onGroupText(peerId, c, d.serverTimestamp) else if (!shut) onText(peerId, peerId, c, d.serverTimestamp)
                     is Content.Receipt -> onReceipt(peerId, c)
-                    is Content.Change -> if (c.groupId != null || !shut) onChange(peerId, c, d.serverTimestamp)
+                    is Content.Change ->
+                        // An emoji or a raised hand in a call is no change to a message: it goes to the call, and is not kept.
+                        if (c.kind == Content.Change.CALL_REACTION || c.kind == Content.Change.CALL_HAND) {
+                            if (!shut || c.groupId?.let { groups.group(it)?.has(self.userId) } == true) calls?.onExtra(peerId, c)
+                        } else if (c.groupId != null || !shut) onChange(peerId, c, d.serverTimestamp)
                     is Content.Resync -> onResync(peerId)
                     is Content.GroupUpdate -> onGroupUpdate(peerId, c, d.serverTimestamp)
                     is Content.Call -> if (!shut) calls?.onSignal(peerId, c, d.serverTimestamp, backlog)

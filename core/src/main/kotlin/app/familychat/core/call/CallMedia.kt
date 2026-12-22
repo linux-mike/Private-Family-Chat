@@ -44,7 +44,12 @@ enum class CallPhase { CALLING, RINGING_THERE, RINGING_HERE, CONNECTING, ACTIVE,
 enum class CallEnd { HUNG_UP, DECLINED, BUSY, NO_ANSWER, MISSED, FAILED }
 
 /** One of the other people in a group call: [connected] once this phone hears them, [camera] while theirs is on. */
-data class CallMember(val userId: String, val connected: Boolean = false, val camera: Boolean = false)
+data class CallMember(val userId: String, val connected: Boolean = false, val camera: Boolean = false,
+                      /** They have raised their hand: they want to say something. */
+                      val hand: Boolean = false)
+
+/** Someone in the call sent an emoji, as one waves or claps: it shows for a moment and is not kept. */
+data class CallReaction(val callId: String, val userId: String, val emoji: String, val at: Long)
 
 /** A call that is running in a group, as far as this phone has heard: [members] are in it right now. */
 data class GroupCallInfo(val callId: String, val groupId: String, val video: Boolean, val startedBy: String, val members: Set<String>, val at: Long)
@@ -68,6 +73,8 @@ data class CallState(
     val end: CallEnd? = null,
     val groupId: String? = null,
     val members: List<CallMember> = emptyList(),
+    /** In a group's call: this phone's own hand is raised. */
+    val hand: Boolean = false,
 ) {
     val over get() = phase == CallPhase.ENDED
 }
@@ -94,6 +101,8 @@ interface CallSignals {
     suspend fun onSignal(fromUserId: String, signal: app.familychat.protocol.Content.Call, serverTimestamp: Long, backlog: Boolean)
     /** News about a group's call: it rings, someone is in, someone left. */
     suspend fun onGroupSignal(fromUserId: String, signal: app.familychat.protocol.Content.GroupCall, serverTimestamp: Long, backlog: Boolean) {}
+    /** A reaction or a raised hand in a call ([Content.Change.CALL_REACTION], [Content.Change.CALL_HAND]). */
+    suspend fun onExtra(fromUserId: String, change: app.familychat.protocol.Content.Change) {}
     /** Who is in a group has changed (or this phone is no longer in it). */
     suspend fun onGroupChanged(groupId: String) {}
     /** Everything that had been waiting on the server has arrived. */

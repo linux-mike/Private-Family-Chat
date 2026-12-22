@@ -35,6 +35,9 @@ class CallActivity : ComponentActivity() {
     private var afterAsking: ((mic: Boolean, camera: Boolean) -> Unit)? = null
     /** A call is being started: Android may still be asking for the microphone or camera, so there is no call yet. */
     private val starting = mutableStateOf(false)
+    /** The call shows in a small window over whatever else is on screen. */
+    private val small = mutableStateOf(false)
+    private var started = false
     private val ask = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         val then = afterAsking; afterAsking = null
         then?.invoke(has(Manifest.permission.RECORD_AUDIO), has(Manifest.permission.CAMERA))
@@ -49,14 +52,67 @@ class CallActivity : ComponentActivity() {
             val look by (application as FamilyChatApp).container.theme.choice.collectAsStateWithLifecycle()
             FamilyChatTheme(darkTheme = look.dark(androidx.compose.foundation.isSystemInDarkTheme())) {
                 val state by calls.state.collectAsStateWithLifecycle()
-                CallScreen(state, calls, starting = starting.value,
+                val muted by calls.media.muted.collectAsStateWithLifecycle()
+                // A call with a picture shrinks to a small window when one leaves it, instead of vanishing.
+                val shrinks = pipEligible(state)
+                androidx.compose.runtime.LaunchedEffect(shrinks, muted) { runCatching { setPictureInPictureParams(smallWindow(shrinks)) } }
+                // (Where the phone has no small window, or it is switched off for this app, Back leaves the screen as ever.)
+                androidx.activity.compose.BackHandler(enabled = shrinks && !small.value) { if (!shrink()) moveTaskToBack(true) }
+                CallScreen(state, calls, starting = starting.value, pip = small.value,
                     onAccept = ::accept,
                     onCamera = ::camera,
                     onGone = { finishAndRemoveTask() },   // a finished call leaves no card in Recents that would dial again
                     onReply = ::reply)
             }
         }
-        if (startsCall(intent, restored = savedInstanceState != null) || intent?.action == ACTION_ACCEPT && savedInstanceState == null) handle(intent)
+        if (startsCall(intent, restored = savedInstanceState != null) || answersCall(intent, restored = savedInstanceState != null)) handle(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        started = true; showsCall = !small.value
+        // What Android showed for a waiting call while this screen was away: the screen shows it now.
+        if (calls.waiting.value != null && calls.state.value?.phase != CallPhase.RINGING_HERE) calls.notifier.cancelIncoming()
+    }
+
+    override fun onStop() {
+        started = false; showsCall = false
+        calls.waiting.value?.let { calls.notifier.incoming(it, waiting = true) }
+        super.onStop()
+    }
+
+    override fun onUserLeaveHint() { super.onUserLeaveHint(); shrink() }
+
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: android.content.res.Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        small.value = isInPictureInPictureMode
+        showsCall = started && !isInPictureInPictureMode
+        // A caller who waits shows on the full screen, and as Android's notification beside the small window.
+        val k = calls.waiting.value
+        if (k != null && calls.state.value?.phase != CallPhase.RINGING_HERE) { if (showsCall) calls.notifier.cancelIncoming() else calls.notifier.incoming(k, waiting = true) }
+    }
+
+    private fun smallWindow(auto: Boolean): android.app.PictureInPictureParams {
+        fun button(action: String, icon: Int, label: Int) = android.app.RemoteAction(android.graphics.drawable.Icon.createWithResource(this, icon), getString(label), getString(label),
+            android.app.PendingIntent.getBroadcast(this, 0, Intent(this, CallActionReceiver::class.java).setAction(action),
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE))
+        val muted = calls.media.muted.value
+        return android.app.PictureInPictureParams.Builder()
+            .setAspectRatio(android.util.Rational(9, 16))
+            .setActions(listOf(
+                button(CallActionReceiver.MUTE, if (muted) R.drawable.ic_call_mic_off else R.drawable.ic_call_mic, if (muted) R.string.call_unmute else R.string.call_mute),
+                button(CallActionReceiver.HANG_UP, R.drawable.ic_call_end, R.string.call_hang_up)))
+            .apply { if (Build.VERSION.SDK_INT >= 31) { setAutoEnterEnabled(auto); setSeamlessResizeEnabled(false) } }
+            .build()
+    }
+
+    /** Makes the call a small window, if it has a picture to show there. False if it did not become one. */
+    private fun shrink(): Boolean {
+        if (small.value) return true
+        // (Not while Android asks for the microphone or the camera: its question is a screen of its own.)
+        if (afterAsking != null || !pipEligible(calls.state.value) || !packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return false
+        return runCatching { enterPictureInPictureMode(smallWindow(true)) }.getOrDefault(false)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -74,6 +130,7 @@ class CallActivity : ComponentActivity() {
                 if (peer == null && group == null) return
                 val video = intent.getBooleanExtra(EXTRA_VIDEO, false)
                 val join = intent.getBooleanExtra(EXTRA_JOIN, false)
+                val ring = intent.getStringArrayExtra(EXTRA_RING)?.toSet()
                 intent.action = null   // not again when the screen is rebuilt
                 starting.value = true
                 withPermissions(video) { mic, camera ->
@@ -84,7 +141,7 @@ class CallActivity : ComponentActivity() {
                                 group == null -> calls.call(peer!!, video && camera)
                                 // Joining never turns into a new call: the one to join may have ended while Android asked.
                                 join -> calls.joinGroup(group, video && camera)
-                                else -> calls.callGroup(group, video && camera)
+                                else -> calls.callGroup(group, video && camera, ring)
                             }
                         } finally { starting.value = false }
                         if (!started) {
@@ -98,6 +155,15 @@ class CallActivity : ComponentActivity() {
     }
 
     private fun accept() {
+        // A call that waits while another runs: taking it ends that one.
+        val k = calls.waiting.value
+        if (k != null && calls.state.value?.phase != CallPhase.RINGING_HERE) {
+            withPermissions(k.video) { mic, camera ->
+                if (!mic) { Toast.makeText(this, R.string.call_needs_microphone, Toast.LENGTH_LONG).show(); return@withPermissions }
+                calls.acceptWaiting(camera = k.video && camera)
+            }
+            return
+        }
         val s = calls.state.value ?: return
         if (s.phase != CallPhase.RINGING_HERE) return
         withPermissions(s.camera) { mic, camera ->
@@ -160,10 +226,17 @@ class CallActivity : ComponentActivity() {
         const val EXTRA_VIDEO = "video"
         const val EXTRA_GROUP = "group"
         const val EXTRA_JOIN = "join"
+        const val EXTRA_RING = "ring"
+        /** The call screen is in front, full size: what happens around the call shows there, not as a notification. */
+        @Volatile var showsCall = false
 
         /** Whether opening the screen with [intent] is a request to call someone now. */
         internal fun startsCall(intent: Intent?, restored: Boolean): Boolean =
             !restored && intent?.action == ACTION_CALL && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0
+
+        /** Whether opening the screen with [intent] is the person answering a call now. */
+        internal fun answersCall(intent: Intent?, restored: Boolean): Boolean =
+            !restored && intent?.action == ACTION_ACCEPT && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0
 
         fun intent(context: Context): Intent = Intent(context, CallActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
@@ -185,9 +258,10 @@ class CallActivity : ComponentActivity() {
             context.startActivity(intent(context).setAction(ACTION_CALL).putExtra(EXTRA_PEER, peerUserId).putExtra(EXTRA_VIDEO, video))
         }
 
-        /** Calls a group: everyone in it rings. (If a call is running in it, that one is joined.) */
-        fun callGroup(context: Context, groupId: String, video: Boolean) {
-            context.startActivity(intent(context).setAction(ACTION_CALL).putExtra(EXTRA_GROUP, groupId).putExtra(EXTRA_VIDEO, video).putExtra(EXTRA_JOIN, false))
+        /** Calls a group: everyone in it rings, or only [ring]. (If a call is running in it, that one is joined.) */
+        fun callGroup(context: Context, groupId: String, video: Boolean, ring: Set<String>? = null) {
+            context.startActivity(intent(context).setAction(ACTION_CALL).putExtra(EXTRA_GROUP, groupId).putExtra(EXTRA_VIDEO, video).putExtra(EXTRA_JOIN, false)
+                .apply { if (ring != null) putExtra(EXTRA_RING, ring.toTypedArray()) })
         }
 
         /** Joins the call that is running in a group; if it has ended, says so and rings nobody. */

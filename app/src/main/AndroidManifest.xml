@@ -17,6 +17,8 @@
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- Talking through a Bluetooth headset on Android 11 and older (newer versions need no permission for it). -->
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Only for sending one's own place into a chat, and for sharing it live while that runs: asked for when first used. -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
@@ -96,6 +98,7 @@
             android:taskAffinity="app.familychat.android.call"
             android:showWhenLocked="true"
             android:turnScreenOn="true"
+            android:supportsPictureInPicture="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode"
             android:theme="@android:style/Theme.Material.NoActionBar" />
         <service

@@ -57,6 +57,19 @@ import app.familychat.core.call.GroupCallInfo
 import kotlinx.coroutines.delay
 import org.webrtc.EglBase
 import org.webrtc.VideoTrack
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Checkbox
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.unit.sp
 
 /** How many tiles stand side by side when [others] people are shown. */
 internal fun tileColumns(others: Int): Int = if (others <= 2) 1 else 2
@@ -147,6 +160,7 @@ internal fun GroupCallLayout(
             Spacer(Modifier.height(4.dp))
             Text(status, color = Color.White.copy(alpha = 0.9f), style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center,
                 modifier = Modifier.semantics { if (s.phase != CallPhase.ACTIVE || reconnecting) liveRegion = LiveRegionMode.Polite })
+            if (s.hand && !s.over) Text(stringResource(R.string.call_hand_yours), color = Color.White.copy(alpha = 0.9f), style = MaterialTheme.typography.bodyMedium)
 
             if (others.isEmpty()) Spacer(Modifier.weight(1f))
             else {
@@ -182,6 +196,11 @@ private fun Tile(m: CallMember, name: String, avatarVersion: Int, picture: Video
         else Avatar(m.userId, name, avatarVersion, size = 72.dp)
         if (!m.connected) Text(stringResource(R.string.call_connecting), color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelMedium,
             modifier = Modifier.align(Alignment.TopCenter).padding(top = 10.dp))
+        if (m.hand) {
+            val says = stringResource(R.string.call_hand_theirs, name)
+            Text("✋", fontSize = 22.sp, modifier = Modifier.align(Alignment.TopEnd).padding(8.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.45f)).padding(6.dp)
+                .clearAndSetSemantics { contentDescription = says })
+        }
         Text(name, color = Color.White, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.align(Alignment.BottomStart).padding(8.dp).clip(RoundedCornerShape(8.dp)).background(Color.Black.copy(alpha = 0.45f)).padding(horizontal = 8.dp, vertical = 3.dp))
     }
@@ -210,13 +229,58 @@ fun GroupCallBanner(bar: GroupCallBar, video: Boolean, people: List<String>, onJ
     }
 }
 
-/** Calling a group makes every member's phone ring: asked first, as WhatsApp does. */
+/**
+ * Calling a group makes its members' phones ring: asked first, as WhatsApp does. With more than one other member
+ * ([members]: id and name) one can untick those who should not ring. [onStart] gets who rings — null: everyone.
+ */
 @Composable
-fun StartGroupCallDialog(groupName: String, video: Boolean, onDismiss: () -> Unit, onStart: () -> Unit) {
+fun StartGroupCallDialog(groupName: String, video: Boolean, members: List<Pair<String, String>> = emptyList(), onDismiss: () -> Unit, onStart: (Set<String>?) -> Unit) {
+    val choose = members.size > 1
+    // Kept by who is NOT to ring: the list may change under the dialog (a name arrives, someone joins the group), and
+    // nobody who was unticked may ring because of that.
+    val unticked = remember { mutableStateListOf<String>() }
     AlertDialog(
         onDismissRequest = onDismiss,
-        text = { Text(stringResource(if (video) R.string.call_group_ask_video else R.string.call_group_ask_voice, groupName)) },
-        confirmButton = { TextButton(onClick = onStart) { Text(stringResource(R.string.call_group_start)) } },
+        text = {
+            Column {
+                Text(stringResource(when {
+                    choose -> if (video) R.string.call_group_ask_some_video else R.string.call_group_ask_some_voice
+                    else -> if (video) R.string.call_group_ask_video else R.string.call_group_ask_voice
+                }, groupName))
+                if (choose) {
+                    Spacer(Modifier.height(12.dp))
+                    Column(Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState())) {
+                        for ((id, name) in members) Row(
+                            Modifier.fillMaxWidth().toggleable(value = id !in unticked, role = Role.Checkbox) { on -> if (on) unticked -= id else if (id !in unticked) unticked += id }
+                                .testTag("ring-$id").padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = id !in unticked, onCheckedChange = null)
+                            Spacer(Modifier.width(12.dp))
+                            Text(name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            val ring = members.map { it.first }.filter { it !in unticked }
+            TextButton(enabled = !choose || ring.isNotEmpty(), onClick = { onStart(if (!choose || ring.size == members.size) null else ring.toSet()) }) {
+                Text(stringResource(R.string.call_group_start))
+            }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
     )
+}
+
+/** Asks, then calls the group [groupId] — everyone in it, or those left ticked. */
+@Composable
+fun StartGroupCall(groupId: String, groupName: String, video: Boolean, onDismiss: () -> Unit) {
+    val c = container()
+    val context = LocalContext.current
+    val group by remember(groupId) { c.groups.groupFlow(groupId) }.collectAsStateWithLifecycle(initialValue = null)
+    val people by remember { c.contacts.byId() }.collectAsStateWithLifecycle(initialValue = emptyMap())
+    val unknown = stringResource(R.string.unknown_name)
+    val self = c.selfId
+    val members = group?.members.orEmpty().map { it.userId }.filter { it != self }.map { it to (people[it]?.displayName ?: unknown) }.sortedBy { it.second.lowercase() }
+    StartGroupCallDialog(groupName, video, members, onDismiss) { ring -> onDismiss(); CallActivity.callGroup(context, groupId, video, ring) }
 }
