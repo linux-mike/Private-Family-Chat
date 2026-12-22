@@ -24,9 +24,6 @@ import java.util.Locale
 /** A content address another app may read, once, for a file in the app's own media folders. */
 private fun shareable(context: Context, file: File): Uri = FileProvider.getUriForFile(context, context.packageName + ".files", file)
 
-/** Where the camera app writes a new photo for us. */
-fun captureTarget(context: Context, file: File): Uri = shareable(context, file)
-
 /** Opens the file in whatever app the phone has for it. False if there is none. */
 fun openFile(context: Context, path: String, mime: String): Boolean = try {
     context.startActivity(

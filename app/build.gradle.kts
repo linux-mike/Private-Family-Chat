@@ -37,8 +37,8 @@ android {
         applicationId = "app.familychat.android"
         minSdk = 26
         targetSdk = 37
-        versionCode = 16
-        versionName = "0.9.1"
+        versionCode = 17
+        versionName = "0.9.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "SERVER_URL", "\"$serverUrl\"")
         buildConfigField("String", "MAP_TILES", "\"$mapTiles\"")
@@ -112,6 +112,12 @@ dependencies {
     implementation(libs.media3.transformer)
     implementation(libs.media3.effect)
     implementation(libs.media3.common)
+    // The camera inside the app (photos, videos, round video notes). Works on the phone alone: no Google services.
+    implementation(libs.camera.core)
+    implementation(libs.camera.camera2)
+    implementation(libs.camera.lifecycle)
+    implementation(libs.camera.video)
+    implementation(libs.camera.view)
     // Calls: sound and picture from phone to phone. Google's WebRTC, as built and published by the LiveKit project.
     implementation(libs.webrtc)
     debugImplementation(libs.compose.ui.tooling)

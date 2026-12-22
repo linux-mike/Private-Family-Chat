@@ -221,7 +221,7 @@ private val REACTIONS = MapSerializer(String.serializer(), String.serializer())
 internal fun MessageEntity.with(a: MessageAttachment?): MessageEntity = copy(
     attKind = a?.kind?.name, attMime = a?.mime, attFileName = a?.fileName, attSize = a?.size, attWidth = a?.width, attHeight = a?.height,
     attDurationMs = a?.durationMs, attPreview = a?.preview, attMediaId = a?.mediaId, attKey = a?.key, attDigest = a?.digest,
-    attLocalPath = a?.localPath, attTransfer = a?.transfer?.name, attFailure = a?.failure,
+    attLocalPath = a?.localPath, attTransfer = a?.transfer?.name, attFailure = a?.failure, attRound = a?.round?.takeIf { it },
 )
 
 /** The row's attachment, or null if the message has none. A kind this version does not know is shown as a plain file. */
@@ -232,6 +232,7 @@ internal fun MessageEntity.attachment(): MessageAttachment? {
         mime = attMime ?: "application/octet-stream", fileName = attFileName, size = attSize ?: 0, width = attWidth, height = attHeight,
         durationMs = attDurationMs, preview = attPreview, mediaId = attMediaId, key = attKey, digest = attDigest, localPath = attLocalPath,
         transfer = TransferState.entries.firstOrNull { it.name == attTransfer } ?: TransferState.NONE, failure = attFailure,
+        round = attRound == true,
     )
 }
 

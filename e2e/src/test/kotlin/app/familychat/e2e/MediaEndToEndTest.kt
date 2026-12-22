@@ -71,6 +71,21 @@ class MediaEndToEndTest {
         assertTrue(a.tempDir.listFiles().orEmpty().isEmpty() && b.tempDir.listFiles().orEmpty().isEmpty(), "scratch files were left behind")
     }
 
+    @Test fun `a round video note arrives as one, and passed on it stays one`() = server {
+        val a = client("A"); val b = client("B")
+        a.connected(); b.connected()
+        val note = OutgoingAttachment(AttachmentKind.VIDEO, "video/mp4", null, 480, 480, 9000, ByteArray(300) { 3 }.b64(), round = true)
+        val sent = a.engine.sendAttachment(b.userId, a.file(Random.nextBytes(40_000)), note)
+        assertEquals(true, sent.attachment!!.round)
+        eventually { assertEquals(TransferState.DONE, b.incomingAttachment(a).transfer) }
+        val got = assertNotNull(b.received(a).single().attachment)
+        assertEquals(true, got.round); assertEquals(AttachmentKind.VIDEO, got.kind); assertEquals(9000, got.durationMs)
+        // an ordinary video is none
+        val plain = a.engine.sendAttachment(b.userId, a.file(Random.nextBytes(40_000)), note.copy(round = false))
+        eventually { assertEquals(2, b.received(a).size) }
+        assertEquals(false, b.received(a).first { it.id == plain.id }.attachment!!.round)
+    }
+
     @Test fun `once the recipient has the file the server keeps nothing`() = server {
         val a = client("A"); val b = client("B")
         a.connected(); b.connected()

@@ -1,5 +1,7 @@
 package app.familychat.android
 
+import app.familychat.core.media.PhotoEdit
+import app.familychat.core.media.SendQuality
 import app.familychat.android.sync.LiveLocationService
 import app.familychat.android.ui.map.TileSource
 import app.familychat.core.geo.LiveShare
@@ -197,6 +199,7 @@ class AppContainer(private val app: Application) {
 
     init {
         scope.launch(Dispatchers.IO) {
+            files.clearScratch()
             try {
                 // An older version put over a newer one's data must not touch it (and must not end at every start).
                 db = AppDb.openIfReadable(app) ?: run { session.value = Session.NewerData; return@launch }
@@ -471,7 +474,7 @@ class AppContainer(private val app: Application) {
                     val copy = try {
                         withContext(Dispatchers.IO) { files.newOutgoing("." + File(path).extension.ifEmpty { "bin" }).also { File(path).copyTo(it, overwrite = true) } }
                     } catch (e: java.io.IOException) { skipped = true; null } ?: continue
-                    val meta = OutgoingAttachment(a.kind, a.mime, a.fileName, a.width, a.height, a.durationMs, a.preview)
+                    val meta = OutgoingAttachment(a.kind, a.mime, a.fileName, a.width, a.height, a.durationMs, a.preview, a.round)
                     sendOrRefuse({ copy.delete() }) { engine.sendAttachment(target, copy, meta, m.body, forwarded = true) }
                 }
             }
@@ -556,14 +559,26 @@ class AppContainer(private val app: Application) {
         notifier.cancel(peerUserId)
     }
 
-    enum class Pick { PHOTO, VIDEO, DOCUMENT }
+    /** [NOTE]: a round video note recorded in the chat. */
+    enum class Pick { PHOTO, VIDEO, DOCUMENT, NOTE }
+
+    /** The round video note (its file) that is playing with sound; all others run silently. */
+    val soundNote = MutableStateFlow<String?>(null)
+
+    /** A tap on a round video note: it plays with sound from the start, or falls silent again. Nothing else sounds meanwhile. */
+    fun toggleNote(path: String) {
+        voicePlayer.stop()
+        soundNote.value = if (soundNote.value == path) null else path
+    }
     private val prepLock = Mutex()
 
     /**
      * Makes a picked item ready (shrinks a photo, converts a video, copies a document) and sends it. Runs in the app's
      * own scope: leaving the chat while a video converts must not lose it. [scratch] is deleted afterwards (a camera shot).
+     * [quality]: how good a photo or video is sent. [edit]: what was done to a photo before sending.
      */
-    fun sendPicked(peerUserId: String, uri: Uri, kind: Pick, caption: String = "", scratch: File? = null, replyTo: Quote? = null) {
+    fun sendPicked(peerUserId: String, uri: Uri, kind: Pick, caption: String = "", scratch: File? = null, replyTo: Quote? = null,
+                   quality: SendQuality = SendQuality.STANDARD, edit: PhotoEdit = PhotoEdit()) {
         // Not lazily: the count goes up at once, and the launches queue on the lock in the order they were picked.
         preparing.update { it + (peerUserId to (it[peerUserId] ?: 0) + 1) }
         scope.launch {
@@ -571,9 +586,10 @@ class AppContainer(private val app: Application) {
                 // One at a time: ten photos picked together are sent in order, and never ten decoded in memory at once.
                 prepLock.withLock {
                     val prepared = when (kind) {
-                        Pick.PHOTO -> withContext(Dispatchers.IO) { ImagePrep.prepare(app, uri, files) }
-                        Pick.VIDEO -> VideoPrep.prepare(app, uri, files)
+                        Pick.PHOTO -> withContext(Dispatchers.IO) { ImagePrep.prepare(app, uri, files, quality, edit) }
+                        Pick.VIDEO -> VideoPrep.prepare(app, uri, files, quality = quality)
                         Pick.DOCUMENT -> withContext(Dispatchers.IO) { FilePrep.prepare(app, uri, files) }
+                        Pick.NOTE -> VideoPrep.prepareNote(app, uri, files)
                     }
                     sendPrepared(peerUserId, prepared, caption, replyTo)
                 }

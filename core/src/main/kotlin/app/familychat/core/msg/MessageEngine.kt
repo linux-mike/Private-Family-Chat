@@ -62,7 +62,7 @@ private const val EARLY_KEPT_MS = 3_600_000L
 private const val PREKEY_LOW_WATER = 20
 private const val PREKEY_BATCH = 100
 private const val RESYNC_MIN_INTERVAL_MS = 60_000L
-private const val MAX_BODY_CHARS = 16_000
+const val MAX_BODY_CHARS = 16_000
 private const val MAX_ID_CHARS = 64
 /** Sending takes a moment: a change made at the last second of its time still counts. */
 private const val CLOCK_SLACK_MS = 60_000L
@@ -102,7 +102,7 @@ class MessageEngine(
     /** How long to wait after the [attempt]-th failed upload (1 = first) before the next try. */
     private val uploadBackoffMs: (attempt: Int) -> Long = { attempt -> 30_000L shl (attempt - 1) },
     /** Which received files are fetched without asking. */
-    private val autoDownload: (MessageAttachment) -> Boolean = { (it.kind == AttachmentKind.IMAGE || it.kind == AttachmentKind.VOICE) && it.size <= 16L * 1024 * 1024 },
+    private val autoDownload: (MessageAttachment) -> Boolean = { (it.kind == AttachmentKind.IMAGE || it.kind == AttachmentKind.VOICE || it.round) && it.size <= 16L * 1024 * 1024 },
     private val maxAttachmentBytes: Long = MAX_ATTACHMENT_BYTES,
     /** Ask the server to drop its copy once a file is safely here. Off for a peer that passes files on unopened. */
     private val deleteAfterDownload: Boolean = true,
@@ -358,7 +358,7 @@ class MessageEngine(
                                replyTo: Quote? = null, forwarded: Boolean = false): ChatMessage {
         require(caption.length <= MAX_BODY_CHARS) { "caption must be at most $MAX_BODY_CHARS characters" }
         val attachment = MessageAttachment(meta.kind, meta.mime, meta.fileName, file.length(), meta.width, meta.height, meta.durationMs,
-            meta.preview, localPath = file.absolutePath)
+            meta.preview, localPath = file.absolutePath, round = meta.round && meta.kind == AttachmentKind.VIDEO)
         val msg = ChatMessage(UUID.randomUUID().toString(), peerUserId, true, caption, clock(), null, MsgStatus.PENDING, attachment = attachment,
             replyTo = replyTo?.sanitized(), forwarded = forwarded)
         withContext(dispatcher) { queue(msg) }
@@ -1126,7 +1126,7 @@ class MessageEngine(
         // Everything about the file was written by the sender: take only what survives the checks.
         val wire = c.attachment?.sanitized()
         val attachment = wire?.let {
-            MessageAttachment(it.kind, it.mime, it.fileName, it.size, it.width, it.height, it.durationMs, it.preview, it.mediaId, it.key, it.digest)
+            MessageAttachment(it.kind, it.mime, it.fileName, it.size, it.width, it.height, it.durationMs, it.preview, it.mediaId, it.key, it.digest, round = it.round)
         }
         // A file that cannot be used, with no words either, leaves nothing to show but "could not be read".
         val kind = if (c.attachment != null && attachment == null && c.body.isEmpty()) MsgKind.UNDECRYPTABLE else MsgKind.TEXT

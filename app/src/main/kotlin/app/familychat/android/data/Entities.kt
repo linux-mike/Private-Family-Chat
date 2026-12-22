@@ -101,6 +101,8 @@ data class MessageEntity(
     val attLocalPath: String? = null,
     val attTransfer: String? = null,
     val attFailure: String? = null,
+    /** True for a round video note; null for everything else. */
+    val attRound: Boolean? = null,
     /** Who wrote an incoming message of a group chat (schema version 3); null in a one-to-one chat. */
     val sender: String? = null,
     // What can happen to a message after it was sent (schema version 5).

@@ -1,5 +1,6 @@
 package app.familychat.protocol
 
+import kotlinx.serialization.encodeToString
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -22,6 +23,17 @@ class AttachmentTest {
     @Test fun `a message written before attachments existed still reads`() {
         val old = """{"t":"text","id":"m1","body":"hi","sentAt":5}"""
         assertEquals(Content.Text("m1", "hi", 5, null), WireJson.decodeFromString<Content>(old))
+    }
+
+    @Test fun `a round video note says so, and only a video can be one`() {
+        val note = att(kind = AttachmentKind.VIDEO, mime = "video/mp4", fileName = null, width = 480, height = 480, durationMs = 9000).copy(round = true)
+        val m: Content = Content.Text("m1", "", 5, note)
+        assertEquals(m, contentFromPaddedBytes(m.toPaddedBytes()))
+        assertEquals(note, note.sanitized())
+        assertEquals(false, att().copy(round = true).sanitized()!!.round, "a picture is not a video note")
+        // anything else is written exactly as before: older apps and plain files see no new word
+        assertEquals(false, WireJson.encodeToString<Content>(Content.Text("m1", "", 5, att())).contains("round"))
+        assertEquals(true, WireJson.encodeToString<Content>(m).contains("\"round\":true"))
     }
 
     @Test fun `a sound attachment passes unchanged`() {

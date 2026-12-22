@@ -263,7 +263,8 @@ docker compose --profile echo up -d echo                    # "Echo", a test con
 **What the server keeps.** Names, profile photos and public keys of the members; messages and files only until the
 recipient's phone has fetched them (30 days at most), and only in encrypted form. The lasting copy of every chat is
 on the phones. Photos are shrunk to 1600 px, videos to 720p and voice messages recorded at 24 kbit/s before
-sending, so little space is needed; one file may be at most 100 MB.
+sending, so little space is needed (with the "HD" switch, chosen for each sending, photos go up to 3200 px and
+videos up to 1080p; round video notes are 480 px); one file may be at most 100 MB.
 
 **Backing up the server** saves the member list, so that nobody has to be invited again after a disk failure. It
 does not contain anyone's chats:

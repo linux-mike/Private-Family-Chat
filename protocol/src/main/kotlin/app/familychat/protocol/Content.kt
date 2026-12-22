@@ -29,6 +29,13 @@ data class Attachment(
     val durationMs: Long? = null,
     /** A very small JPEG shown until the file is loaded. */
     val preview: B64? = null,
+    /**
+     * A short round video recorded in the chat, since 0.9.2. Older apps do not know it and show an ordinary video.
+     * Left out of everything else, so that other files are written exactly as before.
+     */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val round: Boolean = false,
 ) {
     /** A copy that is safe to store and show, or null if the attachment cannot be used at all. */
     fun sanitized(): Attachment? {
@@ -46,6 +53,7 @@ data class Attachment(
             height = height?.takeIf { it in 1..MAX_DIMENSION },
             durationMs = durationMs?.takeIf { it in 0..MAX_DURATION_MS },
             preview = preview?.takeIf { decodedSize(it) in 1..MAX_PREVIEW_BYTES },
+            round = round && kind == AttachmentKind.VIDEO,
         )
     }
 

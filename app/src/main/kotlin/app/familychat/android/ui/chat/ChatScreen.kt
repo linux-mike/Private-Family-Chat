@@ -319,7 +319,8 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
             m.outgoing && m.status == MsgStatus.FAILED -> scope.launch { c.retry(m.id) }
             a == null -> Unit
             path == null -> if (m.fileState() == FileState.WAITING) c.download(peerUserId, m.id)
-            a.kind == AttachmentKind.VOICE -> c.voicePlayer.toggle(path)
+            a.kind == AttachmentKind.VOICE -> { c.soundNote.value = null; c.voicePlayer.toggle(path) }
+            a.kind == AttachmentKind.VIDEO && a.round -> c.toggleNote(path)
             a.kind == AttachmentKind.FILE -> if (!openFile(context, path, a.mime)) Toast.makeText(context, R.string.no_app_to_open, Toast.LENGTH_LONG).show()
             else -> onView(m)
         }
@@ -347,7 +348,7 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
     LifecycleResumeEffect(peerUserId) {
         c.openChat.value = peerUserId; resumed = true
         c.watchPresence(peerUserId)
-        onPauseOrDispose { if (c.openChat.value == peerUserId) { c.openChat.value = null; c.watchPresence(null) }; resumed = false; c.setTyping(peerUserId, false); c.voicePlayer.stop() }
+        onPauseOrDispose { c.soundNote.value = null; if (c.openChat.value == peerUserId) { c.openChat.value = null; c.watchPresence(null) }; resumed = false; c.setTyping(peerUserId, false); c.voicePlayer.stop() }
     }
     val newestKey = messages.lastOrNull()?.let { it.id + it.outgoing }
     LaunchedEffect(newestKey, resumed) { if (resumed) c.markRead(peerUserId) }

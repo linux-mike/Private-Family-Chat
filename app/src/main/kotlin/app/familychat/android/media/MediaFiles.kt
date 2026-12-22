@@ -36,6 +36,11 @@ class MediaFiles(context: Context) {
         for (p in paths) if (owns(p)) File(p).delete()
     }
 
+    /** Throws away what a camera, a review or a conversion left behind when the app was ended in the middle of it. */
+    fun clearScratch() {
+        scratch.listFiles()?.forEach { it.deleteRecursively() }
+    }
+
     fun deleteAll() {
         for (dir in listOf(received, outgoing, transfer, scratch)) dir.deleteRecursively()
     }

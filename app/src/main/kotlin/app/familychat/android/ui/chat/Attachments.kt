@@ -94,7 +94,8 @@ fun kindLabel(kind: AttachmentKind): String = stringResource(when (kind) {
 fun AttachmentBody(m: ChatMessage, fg: Color, modifier: Modifier = Modifier) {
     val a = m.attachment ?: return
     when (a.kind) {
-        AttachmentKind.IMAGE, AttachmentKind.VIDEO -> Visual(m, a, modifier.width(248.dp))
+        AttachmentKind.VIDEO -> if (a.round) RoundNote(m, a, modifier) else Visual(m, a, modifier.width(248.dp))
+        AttachmentKind.IMAGE -> Visual(m, a, modifier.width(248.dp))
         AttachmentKind.VOICE -> Voice(m, a, fg, modifier.width(232.dp))
         AttachmentKind.FILE -> Document(m, a, fg, modifier.width(248.dp))
     }

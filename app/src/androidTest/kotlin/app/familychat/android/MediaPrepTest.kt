@@ -1,5 +1,16 @@
 package app.familychat.android
 
+import app.familychat.android.media.NOTE_SIDE
+import app.familychat.android.media.decodePreview
+import app.familychat.android.ui.media.ReviewItem
+import app.familychat.android.ui.media.loadShown
+import app.familychat.android.media.renderEdit
+import app.familychat.core.media.Crop
+import app.familychat.core.media.Label
+import app.familychat.core.media.PhotoEdit
+import app.familychat.core.media.Pt
+import app.familychat.core.media.SendQuality
+import app.familychat.core.media.Stroke
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -83,6 +94,83 @@ class MediaPrepTest {
         assertTrue(shown.width > shown.height)
     }
 
+    /** Left half red, right half blue. */
+    private fun twoHalves(width: Int, height: Int): Bitmap =
+        Bitmap.createBitmap(IntArray(width * height) { i -> if (i % width < width / 2) Color.RED else Color.BLUE }, width, height, Bitmap.Config.ARGB_8888)
+    private fun Bitmap.redAt(x: Int, y: Int) = Color.red(getPixel(x, y)) > 200 && Color.blue(getPixel(x, y)) < 60
+    private fun Bitmap.blueAt(x: Int, y: Int) = Color.blue(getPixel(x, y)) > 200 && Color.red(getPixel(x, y)) < 60
+
+    @Test
+    fun aTurnedPictureIsSentTurned() {
+        val out = renderEdit(twoHalves(200, 100), PhotoEdit(turns = 1))
+        assertEquals(100 to 200, out.width to out.height)
+        assertTrue(out.redAt(50, 40), "what was on the left is at the top after a turn to the right"); assertTrue(out.blueAt(50, 160))
+        val twice = renderEdit(twoHalves(200, 100), PhotoEdit(turns = 2))
+        assertEquals(200 to 100, twice.width to twice.height); assertTrue(twice.blueAt(40, 50)); assertTrue(twice.redAt(160, 50))
+    }
+
+    @Test
+    fun onlyWhatTheCutKeepsIsSent() {
+        val out = renderEdit(twoHalves(200, 100), PhotoEdit(crop = Crop(0.5f, 0f, 1f, 0.5f)))
+        assertEquals(100 to 50, out.width to out.height)
+        assertTrue(out.blueAt(5, 5) && out.blueAt(95, 45))
+        // turned first, then cut: the cut is a place on the turned picture
+        val both = renderEdit(twoHalves(200, 100), PhotoEdit(turns = 1, crop = Crop(0f, 0f, 1f, 0.5f)))
+        assertEquals(100 to 100, both.width to both.height); assertTrue(both.redAt(50, 50))
+    }
+
+    @Test
+    fun whatIsDrawnAndWrittenIsOnThePictureThatIsSent() {
+        val line = Stroke(listOf(Pt(0.1f, 0.5f), Pt(0.9f, 0.5f)), Color.GREEN, 0.1f)
+        val out = renderEdit(twoHalves(200, 100), PhotoEdit(marks = listOf(line)))
+        fun Bitmap.greenAt(x: Int, y: Int) = Color.green(getPixel(x, y)) > 200 && Color.red(getPixel(x, y)) < 60 && Color.blue(getPixel(x, y)) < 60
+        assertTrue(out.greenAt(60, 50) && out.greenAt(140, 50), "the line runs through the middle")
+        assertTrue(out.redAt(60, 20) && out.blueAt(140, 80), "and nowhere else")
+        val word = Label("WWW", Pt(0.25f, 0.5f), Color.WHITE, 0.3f)
+        val written = renderEdit(twoHalves(200, 100), PhotoEdit(marks = listOf(word)))
+        var white = 0
+        for (y in 0 until 100) for (x in 0 until 100) if (Color.green(written.getPixel(x, y)) > 200) white++
+        assertTrue(white > 150, "the words are on the left half, where they were put: $white")
+        var right = 0
+        for (y in 0 until 100) for (x in 110 until 200) if (Color.green(written.getPixel(x, y)) > 200) right++
+        assertEquals(0, right, "and not on the right")
+    }
+
+    @Test
+    fun inHdAPhotoIsSentLarger() {
+        val src = picture(4000, 3000, quality = 80)
+        val standard = ImagePrep.prepare(ctx(), Uri.fromFile(src), files)
+        val hd = ImagePrep.prepare(ctx(), Uri.fromFile(src), files, SendQuality.HD)
+        assertEquals(1600 to 1200, size(standard.file)); assertEquals(3200 to 2400, size(hd.file))
+        assertEquals(3200, hd.meta.width); assertEquals(2400, hd.meta.height)
+        assertTrue(hd.file.length() > standard.file.length() * 2)
+    }
+
+    @Test
+    fun aCutPhotoIsStillSentSharp() {
+        // the left half of a wide photo is a tall one: its longer side is sent in full, not half of it
+        val p = ImagePrep.prepare(ctx(), Uri.fromFile(picture(4000, 3000, quality = 80)), files, edit = PhotoEdit(crop = Crop(0f, 0f, 0.5f, 1f)))
+        val (w, h) = size(p.file)
+        assertEquals(1600, h); assertTrue(w in 1060..1072, "$w")
+        assertEquals(w, p.meta.width); assertEquals(h, p.meta.height)
+    }
+
+    @Test
+    fun whatIsPickedIsShownSmallButKnownInFullSize() = runBlocking {
+        val src = picture(2400, 1800)
+        ExifInterface(src.path).apply { setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_ROTATE_90.toString()); saveAttributes() }
+        val photo = assertNotNull(loadShown(ctx(), ReviewItem(Uri.fromFile(src), video = false), 320))
+        // shown upright and small; the size is that of the original, as it will stand
+        assertEquals(240 to 320, assertNotNull(photo.picture).let { it.width to it.height })
+        assertEquals(1800 to 2400, photo.width to photo.height); assertEquals(null, photo.durationMs)
+
+        val video = assertNotNull(loadShown(ctx(), ReviewItem(Uri.fromFile(asset("sample-1080p.mp4")), video = true), 320))
+        assertEquals(1920 to 1080, video.width to video.height); assertTrue(video.durationMs!! in 1700..2400)
+        assertEquals(320 to 180, assertNotNull(video.picture).let { it.width to it.height })
+
+        assertEquals(null, loadShown(ctx(), ReviewItem(Uri.fromFile(File(ctx().cacheDir, "does-not-exist.jpg")), video = false), 320))
+    }
+
     @Test
     fun aPhotoTakenSidewaysComesOutUpright() {
         val src = picture(600, 300)
@@ -152,6 +240,38 @@ class MediaPrepTest {
         assertEquals(1280, p.meta.width); assertEquals(720, p.meta.height)
         assertTrue(p.meta.durationMs!! in 1700..2400)
         assertTrue(assertNotNull(p.meta.preview).unb64().size in 100..MAX_PREVIEW_BYTES)
+        assertTrue(files.scratch.listFiles().orEmpty().none { it.name.endsWith(".mp4") }, "conversion left scratch files")
+    }
+
+    /** The picture at the start of a video. */
+    private fun firstFrame(f: File): Bitmap = MediaMetadataRetriever().run {
+        try { setDataSource(f.path); assertNotNull(getFrameAtTime(0)) } finally { release() }
+    }
+    private fun Bitmap.isRedAt(x: Int, y: Int) = getPixel(x, y).let { Color.red(it) > 150 && Color.blue(it) < 90 && Color.green(it) < 90 }
+
+    @Test
+    fun aVideoNoteIsTheSquareMiddleOfWhatTheCameraSaw() = runBlocking {
+        // both test videos are blue with a red band exactly where the square middle is; one is stored sideways, as phones store upright videos
+        for (name in listOf("sample-band.mp4", "sample-band-sideways.mp4")) {
+            val p = VideoPrep.prepareNote(ctx(), Uri.fromFile(asset(name)), files)
+            val out = info(p.file)
+            assertEquals(360 to 360, out.width to out.height, name)
+            assertTrue(out.durationMs in 1700..2400, "$name: duration ${out.durationMs}")
+            assertEquals(true, p.meta.round, name); assertEquals(AttachmentKind.VIDEO, p.meta.kind); assertEquals("video/mp4", p.meta.mime)
+            assertEquals(360, p.meta.width); assertEquals(360, p.meta.height)
+            val frame = firstFrame(p.file)
+            for ((x, y) in listOf(8 to 8, 351 to 8, 8 to 351, 351 to 351, 180 to 180)) assertTrue(frame.isRedAt(x, y), "$name: not the middle at $x,$y")
+            val preview = assertNotNull(decodePreview(assertNotNull(p.meta.preview)), name)
+            assertEquals(preview.width, preview.height, "$name: the small picture is square too")
+        }
+    }
+
+    @Test
+    fun aLargeVideoNoteIsMadeSmall() = runBlocking {
+        val src = asset("sample-1080p.mp4")
+        val p = VideoPrep.prepareNote(ctx(), Uri.fromFile(src), files)
+        assertEquals(NOTE_SIDE to NOTE_SIDE, info(p.file).let { it.width to it.height })
+        assertTrue(p.file.length() < src.length() / 2, "converted ${src.length()} only to ${p.file.length()}")
         assertTrue(files.scratch.listFiles().orEmpty().none { it.name.endsWith(".mp4") }, "conversion left scratch files")
     }
 

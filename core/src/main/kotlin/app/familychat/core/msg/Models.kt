@@ -63,10 +63,12 @@ data class MessageAttachment(
     val localPath: String? = null,
     val transfer: TransferState = TransferState.NONE,
     val failure: String? = null,
+    /** A short round video recorded in the chat. */
+    val round: Boolean = false,
 ) {
     /** The form that travels inside the encrypted message, or null before the upload has finished. */
     fun toWire(): Attachment? {
-        return Attachment(mediaId ?: return null, key ?: return null, digest ?: return null, size, kind, mime, fileName, width, height, durationMs, preview)
+        return Attachment(mediaId ?: return null, key ?: return null, digest ?: return null, size, kind, mime, fileName, width, height, durationMs, preview, round)
     }
 }
 
@@ -79,6 +81,8 @@ data class OutgoingAttachment(
     val height: Int? = null,
     val durationMs: Long? = null,
     val preview: String? = null,
+    /** A short round video recorded in the chat. */
+    val round: Boolean = false,
 )
 
 data class ChatMessage(

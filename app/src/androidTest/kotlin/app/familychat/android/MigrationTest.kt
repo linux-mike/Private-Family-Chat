@@ -134,6 +134,11 @@ class MigrationTest {
             assertTrue(store.update("bob-id", false, "m11") { it.copy(answers = mapOf("bob-id" to "1")) })
             assertEquals(mapOf("bob-id" to "1"), store.message("bob-id", false, "m11")!!.answers)
             assertEquals(listOf("a", "b"), store.message("bob-id", false, "m11")!!.share!!.poll!!.options)
+            // and round video notes (schema version 12): old files are none, new ones can be
+            assertTrue(store.messages("bob-id").first().none { it.attachment?.round == true })
+            val note = app.familychat.core.msg.MessageAttachment(app.familychat.protocol.AttachmentKind.VIDEO, "video/mp4", size = 5, durationMs = 900, round = true)
+            assertTrue(store.insert(msg("m12").copy(attachment = note)))
+            assertEquals(note, store.message("bob-id", false, "m12")!!.attachment)
             // and messages set for a later time (schema version 7)
             val later = app.familychat.android.data.ScheduledStore(db)
             assertNull(later.next().first())
