@@ -19,6 +19,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import app.familychat.android.ui.chat.EventEditorDialog
 import app.familychat.android.ui.chat.GuestsDialog
@@ -244,6 +245,57 @@ class ShareUiTest {
         compose.onNodeWithText("Allow multiple answers").performClick()
         compose.onNodeWithText("Send").assertIsEnabled().performClick()
         assertEquals(listOf(Poll("Pizza or pasta?", listOf("Pizza", "Pasta"), multiple = false)), sent)
+    }
+
+    private val callLink = app.familychat.protocol.CallLink("3f2a9c1e-5b7d-4e8a-9f01-23456789abcd", video = true)
+
+    @Test fun anEventWithACallSaysSoAndOffersToJoinIt() {
+        val done = show(msg("e1").copy(share = Share(event = Event("Family call", startsAt = START, call = callLink.code()))))
+        compose.onNodeWithText("Video call").assertIsDisplayed()
+        compose.onNodeWithText("Join call").performClick()
+        assertEquals(listOf<ShareAction>(ShareAction.JoinCall(callLink)), done)
+    }
+
+    @Test fun aVoiceCallOfAnEventIsNamedAsOne() {
+        show(msg("e1").copy(share = Share(event = Event("Family call", startsAt = START, call = callLink.copy(video = false).code()))))
+        compose.onNodeWithText("Voice call").assertIsDisplayed()
+        compose.onNodeWithText("Join call").assertIsDisplayed()
+    }
+
+    @Test fun anEventWithoutACallOrOneCalledOffOffersNoCall() {
+        show(msg("e1").copy(share = Share(event = Event("Dinner", startsAt = START))))
+        assertEquals(0, compose.onAllNodes(androidx.compose.ui.test.hasText("Join call")).fetchSemanticsNodes().size)
+        compose.onNodeWithText("Add to calendar").assertIsDisplayed()
+    }
+
+    @Test fun theCallOfAnEventThatWasCalledOffCannotBeJoinedFromIt() {
+        show(msg("e1").copy(share = Share(event = Event("Family call", startsAt = START, cancelled = true, call = callLink.code()))))
+        assertEquals(0, compose.onAllNodes(androidx.compose.ui.test.hasText("Join call")).fetchSemanticsNodes().size)
+    }
+
+    @Test fun onANarrowScreenTheCallButtonOfAnEventStaysWhole() {
+        show(msg("e1", outgoing = true).copy(share = Share(event = Event("Family call", startsAt = START, call = callLink.code()))), width = 236.dp, fontScale = 1.5f)
+        val edge = compose.onNodeWithTag("card").getUnclippedBoundsInRoot().right
+        assertTrue(compose.onNodeWithText("Join call").getUnclippedBoundsInRoot().right <= edge, "the button reaches out of the card")
+    }
+
+    @Test fun aCallCanBeSetForAnEvent() {
+        val sent = mutableListOf<Event>()
+        val now = 1_798_000_000_000
+        compose.setContent { FamilyChatTheme { EventEditorDialog(onDismiss = {}, now = now, zone = ZoneOffset.UTC) { sent += it } } }
+        compose.onNodeWithTag("event-name").performTextInput("Family call")
+        compose.onNodeWithTag("event-call-none").assertIsSelected()
+        compose.onNodeWithTag("event-call-video").performScrollTo().performClick()
+        compose.onNodeWithTag("event-call-video").assertIsSelected()
+        compose.onNodeWithText("Send").performClick()
+        compose.onNodeWithTag("event-call-voice").performScrollTo().performClick()
+        compose.onNodeWithText("Send").performClick()
+        compose.onNodeWithTag("event-call-none").performScrollTo().performClick()
+        compose.onNodeWithText("Send").performClick()
+        assertEquals(listOf(true, false, null), sent.map { it.callLink()?.video })
+        assertEquals("", sent[2].call)
+        assertEquals(sent[0].callLink()?.roomId, sent[1].callLink()?.roomId, "the call stays the same one while its kind is chosen")
+        assertEquals(sent[0], Share(event = sent[0]).sanitized()?.event)
     }
 
     @Test fun anEventNeedsANameAndStartsInTheFuture() {

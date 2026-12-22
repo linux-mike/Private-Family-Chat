@@ -8,6 +8,9 @@ import app.familychat.core.call.CallMedia
 import app.familychat.core.call.CallPhase
 import app.familychat.core.call.MediaEvent
 import app.familychat.protocol.CallSignal
+import app.familychat.protocol.CallLink
+import app.familychat.core.call.RoomEntry
+import app.familychat.protocol.RoomPresence
 import app.familychat.protocol.Content
 import app.familychat.protocol.HangupReason
 import app.familychat.protocol.IceCandidateWire
@@ -42,6 +45,49 @@ class CallSoundTest {
         override fun addCandidates(callId: String, peerUserId: String, candidates: List<IceCandidateWire>) {}
         override fun setCamera(callId: String, on: Boolean) {}
         override fun close(callId: String) {}
+    }
+
+    /** Alone in the call of a link, with the real glue: [then] runs while this phone waits there. */
+    private fun waitingAloneInARoom(then: suspend (calls: Calls, engine: CallEngine, until: suspend (String, () -> Boolean) -> Unit) -> Unit) = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<FamilyChatApp>()
+        app.container.ready.await()
+        assumeTrue("a call is going on", app.container.calls.state.value == null)
+        val sound = app.getSystemService(AudioManager::class.java)
+        assumeTrue("the phone's sound is in use", sound.mode == AudioManager.MODE_NORMAL)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val engine = CallEngine("me", send = { _, _ -> true }, media = NoMedia(), record = {}, scope = scope,
+            enterRoom = { _, callId, _ -> RoomPresence(callId, emptyList()) })
+        val calls = Calls(app, app.container)
+        calls.attach(engine)
+        val until: suspend (String, () -> Boolean) -> Unit = { what, check -> assertNotNull(what, withTimeoutOrNull(5_000) { while (!check()) delay(50); true }) }
+        try {
+            assertEquals(RoomEntry.IN, calls.joinRoom(CallLink.new(video = false), camera = false))
+            until("it waits in the room") { calls.state.value?.let { it.room && it.phase == CallPhase.CALLING } == true }
+            then(calls, engine, until)
+        } finally {
+            runCatching { engine.decline(); engine.hangUp() }
+            withTimeoutOrNull(3_000) { calls.state.first { it == null || it.over } }
+            calls.detach()
+            delay(300)
+            scope.cancel()
+        }
+        until("nothing is left of it") { sound.mode == AudioManager.MODE_NORMAL && !calls.awake.held }
+    }
+
+    @Test fun whoWaitsAloneInTheCallOfALinkHearsACallThatComesIn() = waitingAloneInARoom { calls, engine, until ->
+        val now = System.currentTimeMillis()
+        val callId = UUID.randomUUID().toString()
+        engine.onSignal(UUID.randomUUID().toString(), Content.Call(id = UUID.randomUUID().toString(), callId = callId, signal = CallSignal.OFFER, sdp = "offer", sentAt = now), now, backlog = false)
+        until("the call waits") { calls.waiting.value?.callId == callId }
+        until("and is heard") { calls.audio.knocking }
+        assertEquals(CallPhase.CALLING, calls.state.value?.phase)
+    }
+
+    @Test fun thePhoneStaysAwakeWhileItWaitsAloneInTheCallOfALinkAndNoLonger() = waitingAloneInARoom { calls, engine, until ->
+        until("it is kept awake") { calls.awake.held }
+        engine.hangUp()
+        until("the call is over") { calls.state.value.let { it == null || it.over } }
+        until("and it may sleep again") { !calls.awake.held }
     }
 
     @Test fun aCallThatWaitedRingsLikeAnyOtherOnceTheRunningOneIsOver() = runBlocking {

@@ -21,6 +21,9 @@ class Deps(val db: Db, val config: Config, val registerLimitPerHour: Int = 10) {
     val presence = app.familychat.server.ws.PresenceBoard(hub, users, blocks)
     val appFiles = app.familychat.server.http.AppFiles(config.appDir)
     val registerLimiter = RateLimiter(registerLimitPerHour, 3_600_000)
+    val callRooms = app.familychat.server.ws.CallRooms()
+    /** A phone in a room says so twice a minute; this leaves room for a few rooms and looks, and stops a flood. */
+    val callRoomLimiter = RateLimiter(120, 60_000)
 }
 
 /** Sliding-window limiter, in memory. */

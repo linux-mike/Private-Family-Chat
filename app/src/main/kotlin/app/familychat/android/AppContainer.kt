@@ -44,6 +44,10 @@ import app.familychat.core.net.PreviewFetcher
 import app.familychat.protocol.LinkPreview
 import app.familychat.android.data.ScheduledStore
 import app.familychat.android.sync.ScheduledReceiver
+import app.familychat.android.sync.CallReminderReceiver
+import app.familychat.android.sync.CallReminders
+import app.familychat.android.sync.plannedCalls
+import app.familychat.android.sync.showCallReminder
 import app.familychat.android.sync.Scheduler
 import app.familychat.android.ui.theme.ChatLookSetting
 import app.familychat.android.ui.theme.ThemeSetting
@@ -123,6 +127,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.signal.libsignal.protocol.SignalProtocolAddress
+import app.familychat.protocol.CallLink
+import app.familychat.core.call.RoomFull
+import app.familychat.core.net.ApiCallException
 
 sealed interface Session {
     data object Loading : Session
@@ -160,7 +167,7 @@ class AppContainer(private val app: Application) {
     val api = ServerApi(BuildConfig.SERVER_URL) { if (::accounts.isInitialized) accounts.cachedToken() else null }
 
     private class Runtime(val engine: MessageEngine, val connection: ChatConnection, val crypto: CryptoEngine,
-                          val signal: RoomSignalStore, val jobs: List<Job>, val scheduler: Scheduler)
+                          val signal: RoomSignalStore, val jobs: List<Job>, val scheduler: Scheduler, val reminders: CallReminders)
     @Volatile private var runtime: Runtime? = null
     private val lifecycleLock = Mutex()
     private val avatarCache = LruCache<String, ImageBitmap>(64)
@@ -306,6 +313,11 @@ class AppContainer(private val app: Application) {
         val scheduler = Scheduler(scheduled, System::currentTimeMillis, wasSent = { id -> messages.hasOutgoing(id) },
             // nothing is written to someone who is blocked, also not what was set for later before
             send = { m -> m.peerUserId !in chatPrefs.blockedNow() && sendOrRefuse { engine.sendText(m.peerUserId, m.body, id = m.id, mentions = mentionsIn(m.peerUserId, m.body)) } })
+        val settings = app.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
+        val reminders = CallReminders(messages.eventCalls().map { plannedCalls(it, account.userId) }, System::currentTimeMillis,
+            remindedUpTo = { settings.getLong("call_reminded_up_to", 0L) }, setRemindedUpTo = { settings.edit().putLong("call_reminded_up_to", it).apply() },
+            // whoever is in that call already needs no reminder of it
+            remind = { p -> if (calls.state.value?.takeIf { !it.over }?.groupId != p.link.roomId) showCallReminder(app, p) })
         engine.setBlocked(chatPrefs.blockedNow())
         engine.presence.setSharing(presenceSetting.on.value)
         val jobs = listOf(
@@ -314,6 +326,7 @@ class AppContainer(private val app: Application) {
             scope.launch { engine.presence.seen.collect { seen.value = it } },
             scope.launch(Dispatchers.Main) { ProcessLifecycleOwner.get().lifecycle.let { it.removeObserver(openWatcher); it.addObserver(openWatcher) } },
             scope.launch { scheduler.run(onNext = { at -> ScheduledReceiver.arm(app, at) }) },
+            scope.launch { reminders.run(onNext = { at -> CallReminderReceiver.arm(app, at) }) },
             scope.launch { engine.events.collect { e -> runCatching { onEvent(e) } } },
             scope.launch { engine.progress.collect { transferProgress.value = it } },
             scope.launch {
@@ -325,10 +338,17 @@ class AppContainer(private val app: Application) {
         )
         val callEngine = CallEngine(account.userId, engine::sendCallSignal, calls.media, engine::recordCall, scope,
             sendGroup = engine::sendGroupCall, groupMembers = { id -> groups.group(id)?.members?.map { it.userId } }, replace = engine::replaceCall,
-            sendExtra = engine::sendCallExtra)
+            sendExtra = engine::sendCallExtra,
+            blocked = { blockedIds.value },
+            enterRoom = { key, callId, proof ->
+                try { api.enterRoom(key, callId, proof) }
+                catch (e: ApiCallException) { if (e.code == "room_full") throw RoomFull() else null }
+                catch (e: java.io.IOException) { null }
+            },
+            leaveRoom = { key -> try { api.leaveRoom(key) } catch (e: ApiCallException) { } catch (e: java.io.IOException) { } })
         engine.calls = callEngine
         calls.attach(callEngine)
-        runtime = Runtime(engine, connection, crypto, signal, jobs, scheduler)
+        runtime = Runtime(engine, connection, crypto, signal, jobs, scheduler, reminders)
         session.value = Session.Active(account)
         engine.start()
         ConnectionService.start(app)
@@ -490,6 +510,9 @@ class AppContainer(private val app: Application) {
     suspend fun schedule(peerUserId: String, body: String, sendAt: Long) { scheduled.add(peerUserId, body, sendAt) }
     /** Sends everything whose time has come (the timer does that by itself; this is for the alarm that wakes the app). */
     suspend fun sendDueScheduled() { runtime?.scheduler?.sendDue() }
+
+    /** Announces the planned calls that begin now (the alarm for one went off). */
+    suspend fun remindOfCalls() { runtime?.reminders?.remindDueWhenRead() }
     /** Sends this one now. Says so if the chat does not take it. */
     suspend fun sendScheduledNow(id: String) {
         val scheduler = runtime?.scheduler ?: return
@@ -578,6 +601,24 @@ class AppContainer(private val app: Application) {
     }
 
     fun dropGroupInvite() { groupInvite.value = null }
+
+    /** A call link someone followed, waiting for this person's yes or no. */
+    val callLink = MutableStateFlow<CallLink?>(null)
+
+    /** Takes [link] if it is a call link of this server (or the app's own form of one): the app then asks whether to join. */
+    fun offerCallLink(link: String): Boolean {
+        callLink.value = CallLink.own(link, BuildConfig.SERVER_URL) ?: return false
+        return true
+    }
+
+    /**
+     * Who is in the call of [link] right now, or null if the server cannot be asked: those the server lists who show
+     * that they have the link, without whomever this person has blocked (to them the call is not gone into either).
+     */
+    suspend fun roomPeople(link: CallLink): List<String>? =
+        try { api.peekRoom(link.key()).proven(link).filter { it !in blockedIds.value } } catch (e: ApiCallException) { null } catch (e: java.io.IOException) { null }
+
+    fun dropCallLink() { callLink.value = null }
 
     /** Asks the admins the invitation names to let this person in. What comes of it is said as a notice ([joinNotices]). */
     fun askToJoin(invite: GroupInvite) {

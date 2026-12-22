@@ -33,6 +33,8 @@ import androidx.compose.material.icons.automirrored.filled.CallMade
 import androidx.compose.material.icons.automirrored.filled.CallMissed
 import androidx.compose.material.icons.automirrored.filled.CallReceived
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Link
+import app.familychat.protocol.CallLink
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -73,6 +75,7 @@ private fun missed(r: CallRecord, outgoing: Boolean) = !outgoing && r.outcome ==
 
 /** "Voice call", "Missed video call"; in a group's chat ([group]) "Group voice call", "Missed group video call". */
 fun callTitle(context: Context, r: CallRecord, outgoing: Boolean, group: Boolean = false): String = context.getString(when {
+    r.link -> if (r.video) R.string.call_link_video else R.string.call_link_voice
     missed(r, outgoing) -> if (group) { if (r.video) R.string.call_group_missed_video else R.string.call_group_missed_voice }
         else if (r.video) R.string.call_missed_video else R.string.call_missed_voice
     group -> if (r.video) R.string.call_group_video else R.string.call_group_voice
@@ -132,7 +135,7 @@ fun missedSince(calls: List<ChatMessage>, seenAt: Long): Int =
 
 /** Every call made, taken or missed, newest first. */
 @Composable
-fun CallsList(modifier: Modifier = Modifier, onOpenChat: (String) -> Unit) {
+fun CallsList(modifier: Modifier = Modifier, onOpenChat: (String) -> Unit, onNewLink: () -> Unit = {}) {
     val c = container()
     val context = LocalContext.current
     val calls by c.messages.calls().collectAsStateWithLifecycle(initialValue = null)
@@ -146,26 +149,50 @@ fun CallsList(modifier: Modifier = Modifier, onOpenChat: (String) -> Unit) {
         StartGroupCall(groupId, groupName, video) { askGroup = null }
     }
     val list = calls
-    if (list != null && list.isEmpty()) {
-        Box(modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-            Text(stringResource(R.string.calls_empty), textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        return
-    }
     LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 88.dp)) {   // room for the round button
+        item(key = "new-link") {
+            Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onNewLink).padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                LinkBadge()
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.call_link_new), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+                    Text(stringResource(R.string.call_link_new_hint), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        if (list != null && list.isEmpty()) item(key = "empty") {
+            Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                Text(stringResource(R.string.calls_empty), textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
         items(list.orEmpty(), key = { "${it.peerUserId}/${it.outgoing}/${it.id}" }) { m ->
             val r = CallRecord.parse(m.body) ?: return@items
+            if (r.link) {
+                // A call by link: its line stands for the link, and takes this phone back into its room.
+                val link = groupIdOf(m.peerUserId)?.let { CallLink(it, r.video) } ?: return@items
+                val inIt = current?.takeIf { !it.over && it.groupId == link.roomId } != null
+                val enter = { if (inIt) CallActivity.show(context) else { c.callLink.value = link } }
+                Row(Modifier.fillMaxWidth().clickable(onClick = enter).padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    LinkBadge()
+                    Column(Modifier.weight(1f)) {
+                        Text(stringResource(R.string.call_link_title), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface)
+                        Text(whenOf(m.sentAt) + if (r.outcome == CallOutcome.ANSWERED) " · " + callDuration(r.seconds) else "", maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    IconButton(onClick = enter) {
+                        Icon(if (r.video) Icons.Filled.Videocam else Icons.Filled.Call, stringResource(R.string.call_link_join), tint = MaterialTheme.colorScheme.primary)
+                    }
+                }
+                return@items
+            }
             val person = people[m.peerUserId]
             val groupId = groupIdOf(m.peerUserId)
             val group = groupId?.let { id -> groups.firstOrNull { it.id == id } }
             val name = (if (groupId != null) group?.name?.takeIf { it.isNotBlank() } else person?.displayName) ?: stringResource(R.string.unknown_name)
             val wasMissed = missed(r, m.outgoing)
-            val day = Instant.ofEpochMilli(m.sentAt).atZone(ZoneId.systemDefault()).toLocalDate()
-            val whenText = when (day) {
-                LocalDate.now() -> stringResource(R.string.today)
-                LocalDate.now().minusDays(1) -> stringResource(R.string.yesterday)
-                else -> dateFmt.format(day)
-            } + ", " + time(m.sentAt)
+            val whenText = whenOf(m.sentAt)
             val direction = stringResource(if (wasMissed) R.string.calls_missed else if (m.outgoing) R.string.calls_outgoing else R.string.calls_incoming)
             Row(Modifier.fillMaxWidth().clickable { onOpenChat(m.peerUserId) }.padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -202,6 +229,25 @@ fun CallsList(modifier: Modifier = Modifier, onOpenChat: (String) -> Unit) {
                 }
             }
         }
+    }
+}
+
+/** "Today, 14:05" */
+@Composable
+private fun whenOf(at: Long): String {
+    val day = Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).toLocalDate()
+    return when (day) {
+        LocalDate.now() -> stringResource(R.string.today)
+        LocalDate.now().minusDays(1) -> stringResource(R.string.yesterday)
+        else -> dateFmt.format(day)
+    } + ", " + time(at)
+}
+
+/** The round sign of a call link, where a person's or a group's picture would be. */
+@Composable
+private fun LinkBadge() {
+    Box(Modifier.size(48.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
+        Icon(Icons.Filled.Link, null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(24.dp))
     }
 }
 

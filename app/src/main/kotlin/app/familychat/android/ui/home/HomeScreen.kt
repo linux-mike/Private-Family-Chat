@@ -82,7 +82,8 @@ private const val CALLS = 1
  */
 @Composable
 fun HomeScreen(isAdmin: Boolean, onOpenChat: (String) -> Unit, onNewChat: () -> Unit, onNewGroup: () -> Unit, onProfile: () -> Unit,
-               onInvite: () -> Unit, onSettings: () -> Unit, onNewCall: () -> Unit, onStarred: () -> Unit = {}, onSearch: () -> Unit = {}) {
+               onInvite: () -> Unit, onSettings: () -> Unit, onNewCall: () -> Unit, onStarred: () -> Unit = {}, onSearch: () -> Unit = {},
+               onNewCallLink: () -> Unit = {}) {
     val c = container()
     val conn by c.connState.collectAsStateWithLifecycle()
     val all = listedChats()
@@ -189,7 +190,7 @@ fun HomeScreen(isAdmin: Boolean, onOpenChat: (String) -> Unit, onNewChat: () -> 
             val pick: (String) -> Unit = { id -> selected = if (id in selected) selected - id else selected + id }
             if (archivedView) ChatList(all, selected, pick, onOpenChat, archivedView = true, onShown = { shown = it })
             else HorizontalPager(pager, Modifier.fillMaxSize(), userScrollEnabled = selected.isEmpty()) { page ->
-                if (page == CHATS) ChatList(all, selected, pick, onOpenChat, onOpenArchived = { archivedView = true }, onShown = { shown = it }) else CallsList(onOpenChat = onOpenChat)
+                if (page == CHATS) ChatList(all, selected, pick, onOpenChat, onOpenArchived = { archivedView = true }, onShown = { shown = it }) else CallsList(onOpenChat = onOpenChat, onNewLink = onNewCallLink)
             }
         }
     }

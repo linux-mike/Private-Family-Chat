@@ -127,8 +127,9 @@ class CallActivity : ComponentActivity() {
             ACTION_CALL -> {
                 val peer = intent.getStringExtra(EXTRA_PEER)
                 val group = intent.getStringExtra(EXTRA_GROUP)
-                if (peer == null && group == null) return
-                val video = intent.getBooleanExtra(EXTRA_VIDEO, false)
+                val room = intent.getStringExtra(EXTRA_ROOM)?.let(app.familychat.protocol.CallLink::decode)
+                if (peer == null && group == null && room == null) return
+                val video = room?.video ?: intent.getBooleanExtra(EXTRA_VIDEO, false)
                 val join = intent.getBooleanExtra(EXTRA_JOIN, false)
                 val ring = intent.getStringArrayExtra(EXTRA_RING)?.toSet()
                 intent.action = null   // not again when the screen is rebuilt
@@ -136,6 +137,18 @@ class CallActivity : ComponentActivity() {
                 withPermissions(video) { mic, camera ->
                     if (!mic) { starting.value = false; Toast.makeText(this, R.string.call_needs_microphone, Toast.LENGTH_LONG).show(); finishIfIdle(); return@withPermissions }
                     lifecycleScope.launch {
+                        if (room != null) {
+                            val entry = try { calls.joinRoom(room, video && camera) } finally { starting.value = false }
+                            val why = when (entry) {
+                                app.familychat.core.call.RoomEntry.IN -> null
+                                app.familychat.core.call.RoomEntry.IN_A_CALL -> R.string.call_link_busy
+                                app.familychat.core.call.RoomEntry.NO_SERVER -> R.string.call_link_no_server
+                                app.familychat.core.call.RoomEntry.FULL -> R.string.call_end_full
+                                app.familychat.core.call.RoomEntry.NOT_A_ROOM -> R.string.call_link_bad
+                            }
+                            if (why != null) { Toast.makeText(this@CallActivity, why, Toast.LENGTH_LONG).show(); finishIfIdle() }
+                            return@launch
+                        }
                         val started = try {
                             when {
                                 group == null -> calls.call(peer!!, video && camera)
@@ -227,6 +240,7 @@ class CallActivity : ComponentActivity() {
         const val EXTRA_GROUP = "group"
         const val EXTRA_JOIN = "join"
         const val EXTRA_RING = "ring"
+        const val EXTRA_ROOM = "room"
         /** The call screen is in front, full size: what happens around the call shows there, not as a notification. */
         @Volatile var showsCall = false
 
@@ -262,6 +276,11 @@ class CallActivity : ComponentActivity() {
         fun callGroup(context: Context, groupId: String, video: Boolean, ring: Set<String>? = null) {
             context.startActivity(intent(context).setAction(ACTION_CALL).putExtra(EXTRA_GROUP, groupId).putExtra(EXTRA_VIDEO, video).putExtra(EXTRA_JOIN, false)
                 .apply { if (ring != null) putExtra(EXTRA_RING, ring.toTypedArray()) })
+        }
+
+        /** Comes into the call behind a call link: nobody is rung, and whoever is first waits there. */
+        fun joinRoom(context: Context, link: app.familychat.protocol.CallLink) {
+            context.startActivity(intent(context).setAction(ACTION_CALL).putExtra(EXTRA_ROOM, link.code()))
         }
 
         /** Joins the call that is running in a group; if it has ended, says so and rings nobody. */

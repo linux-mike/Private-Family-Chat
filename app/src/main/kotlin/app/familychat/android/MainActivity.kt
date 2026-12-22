@@ -125,6 +125,8 @@ class MainActivity : ComponentActivity() {
         val data = intent.data ?: return
         // A group's invitation: the app asks whether to join once someone is signed in.
         if ((application as FamilyChatApp).container.offerGroupInvite(data.toString())) return
+        // A call link: the app asks whether to come into the call.
+        if ((application as FamilyChatApp).container.offerCallLink(data.toString())) return
         // An invitation to the server itself: familychat://invite/CODE or https://<server>/i/CODE — and nothing else
         // (a group's link that cannot be read is not a code).
         val code = when {
@@ -161,12 +163,16 @@ private fun MainNav(account: AccountEntity, chatToOpen: String?, onChatOpened: (
         } else invite
     }
     joinable?.let { invite -> JoinGroupDialog(invite, onJoin = { appContainer.askToJoin(invite) }, onDismiss = { appContainer.dropGroupInvite() }) }
+    // Someone followed a call link (from outside the app, in a chat, or from the list of calls): the same question.
+    val callLink by appContainer.callLink.collectAsStateWithLifecycle()
+    callLink?.let { link -> app.familychat.android.ui.calls.JoinCallLink(link) { appContainer.dropCallLink() } }
     val back: () -> Unit = { nav.popBackStack() }
     NavHost(nav, startDestination = "chats") {
         composable("chats") {
             HomeScreen(account.isAdmin, onOpenChat = ::openChat, onNewChat = { nav.navigate("members") }, onNewGroup = { nav.navigate("newgroup") },
                 onProfile = { nav.navigate("profile") }, onInvite = { nav.navigate("invite") }, onSettings = { nav.navigate("settings") },
-                onNewCall = { nav.navigate("newcall") }, onStarred = { nav.navigate("starred") }, onSearch = { nav.navigate("search") })
+                onNewCall = { nav.navigate("newcall") }, onStarred = { nav.navigate("starred") }, onSearch = { nav.navigate("search") },
+                onNewCallLink = { nav.navigate("calllink") })
         }
         composable("chat/{id}") { entry ->
             val id = entry.arguments?.getString("id").orEmpty()
@@ -197,6 +203,7 @@ private fun MainNav(account: AccountEntity, chatToOpen: String?, onChatOpened: (
                 entry.arguments?.getString("message").orEmpty(), onBack = back)
         }
         composable("newcall") { app.familychat.android.ui.calls.NewCallScreen(onBack = back) }
+        composable("calllink") { app.familychat.android.ui.calls.NewCallLinkScreen(onBack = back) }
         composable("starred") {
             val c = app.familychat.android.ui.common.container()
             // back from the chat leads to this list again

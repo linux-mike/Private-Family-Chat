@@ -38,6 +38,23 @@ sealed interface MediaEvent {
     data class Failed(override val callId: String, override val peerUserId: String) : MediaEvent
 }
 
+/** What came of going into a call link's room. */
+enum class RoomEntry {
+    /** This phone is in the room: in the call that runs there, or waiting for the others. */
+    IN,
+    /** This phone is in a call already. */
+    IN_A_CALL,
+    /** The server could not be asked who is there. */
+    NO_SERVER,
+    /** The call is full. */
+    FULL,
+    /** The link is none this phone can follow. */
+    NOT_A_ROOM,
+}
+
+/** The server's answer to going into a room that is full. */
+class RoomFull : Exception("the call is full")
+
 enum class CallPhase { CALLING, RINGING_THERE, RINGING_HERE, CONNECTING, ACTIVE, ENDED }
 
 /** Why a call is over, as this phone saw it. */
@@ -75,6 +92,11 @@ data class CallState(
     val members: List<CallMember> = emptyList(),
     /** In a group's call: this phone's own hand is raised. */
     val hand: Boolean = false,
+    /**
+     * A call behind a call link: [groupId] is then the link's room and no group. Nobody is rung in it; in
+     * [CallPhase.CALLING] this phone is in the room alone and waits for whoever comes with the link.
+     */
+    val room: Boolean = false,
 ) {
     val over get() = phase == CallPhase.ENDED
 }
@@ -82,15 +104,17 @@ data class CallState(
 /** What is kept of a call in the chat: "Voice call · 2:31", "Missed video call". */
 enum class CallOutcome { ANSWERED, MISSED, DECLINED, NO_ANSWER, BUSY, CANCELLED, FAILED }
 
-data class CallRecord(val video: Boolean, val outcome: CallOutcome, val seconds: Int = 0) {
-    fun encode(): String = "${if (video) "video" else "voice"}:${outcome.name}:$seconds"
+data class CallRecord(val video: Boolean, val outcome: CallOutcome, val seconds: Int = 0,
+                      /** A call behind a call link: its line names the link's room where a group's call names the group. */
+                      val link: Boolean = false) {
+    fun encode(): String = "${if (video) "video" else "voice"}:${outcome.name}:$seconds" + if (link) ":link" else ""
 
     companion object {
         fun parse(body: String): CallRecord? {
             val p = body.split(':')
-            if (p.size != 3 || (p[0] != "video" && p[0] != "voice")) return null
+            if (p.size !in 3..4 || (p[0] != "video" && p[0] != "voice") || (p.size == 4 && p[3] != "link")) return null
             val outcome = CallOutcome.entries.firstOrNull { it.name == p[1] } ?: return null
-            return CallRecord(p[0] == "video", outcome, p[2].toIntOrNull()?.coerceAtLeast(0) ?: return null)
+            return CallRecord(p[0] == "video", outcome, p[2].toIntOrNull()?.coerceAtLeast(0) ?: return null, link = p.size == 4)
         }
     }
 }

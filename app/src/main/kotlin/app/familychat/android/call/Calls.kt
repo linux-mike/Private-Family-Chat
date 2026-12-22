@@ -20,6 +20,8 @@ import kotlinx.coroutines.launch
 import app.familychat.core.call.CallReaction
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
+import app.familychat.protocol.CallLink
+import app.familychat.core.call.RoomEntry
 
 /**
  * Calls as the phone experiences them: joins the call logic ([CallEngine]) to ringing, tones, the loudspeaker,
@@ -32,6 +34,7 @@ class Calls(private val app: Application, private val container: AppContainer) {
     fun setAlwaysRelay(on: Boolean) { prefs.edit().putBoolean(KEY_RELAY, on).apply(); alwaysRelay.value = on }
 
     /** The newest call the list of calls showed when it was last looked at: missed calls after it are counted on the tab. */
+    val awake = StayAwake(app)
     val callsSeenAt = MutableStateFlow(prefs.getLong(KEY_CALLS_SEEN, 0L))
     fun callsSeen(newest: Long) { if (newest > callsSeenAt.value) { prefs.edit().putLong(KEY_CALLS_SEEN, newest).apply(); callsSeenAt.value = newest } }
 
@@ -85,6 +88,9 @@ class Calls(private val app: Application, private val container: AppContainer) {
     suspend fun callGroup(groupId: String, video: Boolean, ring: Set<String>? = null): Boolean = engine?.callGroup(groupId, video, ring) ?: false
     /** Joins the call that is running in a group, and only that: false if it is over (nobody is made to ring). */
     suspend fun joinGroup(groupId: String, video: Boolean): Boolean = engine?.joinGroup(groupId, video) ?: false
+    /** Comes into the call behind a call link; nobody is rung. */
+    suspend fun joinRoom(link: CallLink, camera: Boolean): RoomEntry =
+        engine?.joinRoom(link, camera) ?: RoomEntry.NO_SERVER
     fun accept() { container.scope.launch { engine?.accept() } }
     fun decline() { container.scope.launch { engine?.decline() } }
     fun hangUp() { container.scope.launch { engine?.hangUp() } }
@@ -107,13 +113,17 @@ class Calls(private val app: Application, private val container: AppContainer) {
         }
         if (before?.callId == k.callId) return
         val phase = state.value?.phase
-        if (phase == CallPhase.ACTIVE || phase == CallPhase.CONNECTING) audio.knock()
+        // (Also while this phone waits alone in the call of a link: that can take long, and nothing else would be heard.)
+        if (phase == CallPhase.ACTIVE || phase == CallPhase.CONNECTING || (phase == CallPhase.CALLING && state.value?.room == true)) audio.knock()
         // On the call screen it shows there; anywhere else Android shows it, with the same two choices.
         if (!CallActivity.showsCall) notifier.incoming(k, waiting = true)
     }
     fun dismiss() { engine?.clear() }
 
     private fun react(before: CallState?, s: CallState?) {
+        // Waiting alone in the call of a link, the phone has to say "still here" every half minute, and nothing is
+        // heard that would keep it awake: for as long as that lasts (and a little longer than the wait can), it stays awake.
+        awake.set(s != null && !s.over && s.room && s.phase == CallPhase.CALLING, ROOM_AWAKE_MS)
         if (s == null) { if (before != null && !before.over) quiet(); return }
         if (s.over) {
             if (before?.callId == s.callId && before.over) return
@@ -138,7 +148,8 @@ class Calls(private val app: Application, private val container: AppContainer) {
             CallPhase.CALLING -> {
                 audio.begin(s.camera)
                 // A group's call has nobody who says "it rings here": the tone starts with the call.
-                if (s.groupId != null && entered) audio.ringback()
+                // (Not in a call link's room: nobody is being called there, this phone just waits.)
+                if (s.groupId != null && !s.room && entered) audio.ringback()
                 if (entered) CallService.start(app)
             }
             CallPhase.RINGING_THERE -> { audio.begin(s.camera); if (before?.phase != CallPhase.RINGING_THERE) audio.ringback(); if (entered) CallService.start(app) }
@@ -173,9 +184,10 @@ class Calls(private val app: Application, private val container: AppContainer) {
     }
 
     private fun quiet() {
+        awake.set(false)
         audio.stopRinging(); audio.stopTone(); audio.end()
         notifier.cancelIncoming()
     }
 
-    private companion object { const val KEY_RELAY = "always_relay"; const val KEY_CALLS_SEEN = "calls_seen_at" }
+    private companion object { const val KEY_RELAY = "always_relay"; const val KEY_CALLS_SEEN = "calls_seen_at"; const val ROOM_AWAKE_MS = 16 * 60_000L }
 }

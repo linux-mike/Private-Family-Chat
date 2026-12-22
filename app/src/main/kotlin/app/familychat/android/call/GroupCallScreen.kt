@@ -103,7 +103,7 @@ fun GroupCallScreen(s: CallState, calls: Calls, onAccept: () -> Unit, onCamera: 
     val speaker by calls.audio.speaker.collectAsStateWithLifecycle()
     var replying by remember(s.callId) { mutableStateOf(false) }
 
-    GroupCallLayout(s, group?.name.orEmpty(), people.mapValues { it.value.displayName }, pictures, myPicture = local?.takeIf { s.camera && !s.over },
+    GroupCallLayout(s, if (s.room) stringResource(R.string.call_link_title) else group?.name.orEmpty(), people.mapValues { it.value.displayName }, pictures, myPicture = local?.takeIf { s.camera && !s.over },
         egl = calls.media.egl, front = front, reconnecting = reconnecting, avatars = people.mapValues { it.value.avatarVersion }, groupPhoto = group?.photo) {
         when {
             s.over -> Spacer(Modifier.height(72.dp))
@@ -129,7 +129,7 @@ internal fun GroupCallLayout(
         while (s.connectedAt != null && !s.over) { value = System.currentTimeMillis(); delay(500) }
     }
     val status = when (s.phase) {
-        CallPhase.CALLING, CallPhase.RINGING_THERE -> stringResource(R.string.call_calling)
+        CallPhase.CALLING, CallPhase.RINGING_THERE -> stringResource(if (s.room) R.string.call_link_waiting else R.string.call_calling)
         CallPhase.RINGING_HERE -> stringResource(if (s.video) R.string.call_group_incoming_video else R.string.call_group_incoming_voice, names[s.peerUserId] ?: unknown)
         CallPhase.CONNECTING -> stringResource(R.string.call_connecting)
         CallPhase.ACTIVE -> if (reconnecting) stringResource(R.string.call_reconnecting) else callDuration((((now - (s.connectedAt ?: now)) / 1000).coerceAtLeast(0)).toInt())

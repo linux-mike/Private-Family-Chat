@@ -193,7 +193,18 @@ class TestClient(
     val media = FakeCallMedia()
     val calls = app.familychat.core.call.CallEngine(account.userId, engine::sendCallSignal, media, engine::recordCall, scope,
         sendGroup = engine::sendGroupCall, groupMembers = { id -> groups.group(id)?.members?.map { it.userId } }, replace = engine::replaceCall,
-        sendExtra = engine::sendCallExtra)
+        sendExtra = engine::sendCallExtra,
+        blocked = { blockedNow },
+        enterRoom = { key, callId, proof ->
+            try { api.enterRoom(key, callId, proof) }
+            catch (e: app.familychat.core.net.ApiCallException) { if (e.code == "room_full") throw app.familychat.core.call.RoomFull() else null }
+            catch (e: java.io.IOException) { null }
+        },
+        leaveRoom = { key -> try { api.leaveRoom(key) } catch (e: app.familychat.core.net.ApiCallException) { } catch (e: java.io.IOException) { } })
+    /** Whom this person has blocked, as the call logic is told it (see [block]). */
+    @Volatile var blockedNow: Set<String> = emptySet()
+    /** Blocks these people, and nobody else: for messages and for calls. */
+    fun block(userIds: Set<String>) { blockedNow = userIds; engine.setBlocked(userIds) }
     /** The emoji that were sent into this phone's calls, as it saw them. */
     val reactions = CopyOnWriteArrayList<app.familychat.core.call.CallReaction>()
     /** Every state the call logic went through, in order. */

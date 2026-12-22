@@ -371,6 +371,10 @@ abstract class MessageDao {
     @Query("SELECT * FROM messages WHERE kind = 'CALL' ORDER BY localOrder DESC LIMIT 300")
     abstract fun callsFlow(): Flow<List<MessageEntity>>
 
+    /** Messages whose event carries a call (what is not one is sorted out by whoever reads the list). */
+    @Query("SELECT * FROM messages WHERE deleted = 0 AND share LIKE '%\"call\":\"%' ORDER BY localOrder DESC LIMIT 500")
+    abstract fun eventCallsFlow(): Flow<List<MessageEntity>>
+
     @Query(
         "SELECT m.*, c.displayName AS contactName, c.avatarVersion AS contactAvatarVersion, c.removed AS contactRemoved, " +
             "(SELECT COUNT(*) FROM messages u WHERE u.peerUserId = m.peerUserId AND u.outgoing = 0 " +

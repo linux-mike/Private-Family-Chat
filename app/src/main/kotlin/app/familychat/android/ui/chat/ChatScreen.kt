@@ -208,7 +208,7 @@ fun ChatScreen(peerUserId: String, onBack: () -> Unit, onContact: () -> Unit, on
     val heard = remember(selfId, members) { { m: ChatMessage -> m.heard(selfId, members) } }
     val own by c.selfMember.collectAsStateWithLifecycle()
     CompositionLocalProvider(LocalChatFontScale provides size.scale, LocalTransferProgress provides transferProgress, LocalHeard provides heard,
-        LocalOwnName provides own?.displayName.orEmpty(), LocalOwnLinks provides c::offerGroupInvite) { ChatContent(peerUserId, onBack, onContact, onMedia, onView, onOpenChat, onInfo, onSearch) }
+        LocalOwnName provides own?.displayName.orEmpty(), LocalOwnLinks provides { link: String -> c.offerGroupInvite(link) || c.offerCallLink(link) }) { ChatContent(peerUserId, onBack, onContact, onMedia, onView, onOpenChat, onInfo, onSearch) }
 }
 
 @Composable
@@ -364,6 +364,8 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
             ShareAction.ShowGuests -> guestsOf = m.pickKey()
             ShareAction.AddToCalendar -> share.event?.let { orSay(addToCalendar(context, it)) }
             ShareAction.CancelEvent -> if (canSend) cancelling = m.id
+            // the app asks first, and says who is there
+            is ShareAction.JoinCall -> c.callLink.value = a.link
             is ShareAction.Message -> onOpenChat(a.userId)
             ShareAction.SaveContact -> share.contact?.let { orSay(saveContact(context, it)) }
             is ShareAction.Dial -> orSay(dial(context, a.number))

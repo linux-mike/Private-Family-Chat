@@ -8,13 +8,13 @@ A private messenger for family and friends: an Android app plus a small server t
 - **No Google services, no analytics, no advertising, no AI.**
 - Everything runs on your own machine, in three Docker containers.
 
-What works today (version 0.11.0): one-to-one chats and groups (with permissions, @mentions, admins who can
+What works today (version 0.11.1): one-to-one chats and groups (with permissions, @mentions, admins who can
 delete any message, invitation links with QR code, and recent messages for new members), delivered/read ticks, typing indicator, replies,
 reactions, editing and deleting, starred and pinned messages, photos (with an editor) and videos, files up to
 2 GB, voice messages (with the shape of their sound, speed, a "listened to" mark, and playing on when the chat is
 left), round video notes, location and live location on OpenStreetMap, polls, events, contact cards, voice and
 video calls between two people and in groups (up to 8 people, phone to phone, joinable while they run; with call
-waiting, picture-in-picture, a choice of sound output, emoji and raised hands, and ringing only some of a group), a Calls
+waiting, picture-in-picture, a choice of sound output, emoji and raised hands, and ringing only some of a group), call links and calls set for an event, a Calls
 tab, notifications with reply, security codes, blocking and reporting, invites by link or QR code with the app
 download, updates from your own server, member administration. What is planned next is listed in
 [docs/whatsapp-parity.md](docs/whatsapp-parity.md).
@@ -272,7 +272,11 @@ sending, so little space is needed (with the "HD" switch, chosen for each sendin
 videos up to 1080p; round video notes are 480 px). One file may be at most 2 GB; a large file goes up in pieces
 of 4 MB, so a connection that drops costs one piece, and a download that broke off fetches only the rest. Which
 files a phone loads by itself — per kind of connection: mobile data, Wi-Fi, roaming — is set in the app's settings;
-files over 100 MB always wait for a tap.
+files over 100 MB always wait for a tap. For a call link the server is told nothing about the call itself: while
+people are in it, it keeps — in memory only, under a hash of the link — which members are in it right now, so
+that their phones find each other; that is gone when the last one leaves or the server restarts. A phone goes
+only to members who show that they have the link (a keyed checksum only the link can produce), so the server
+cannot put anyone into such a call.
 
 **Backing up the server** saves the member list, so that nobody has to be invited again after a disk failure. It
 does not contain anyone's chats:

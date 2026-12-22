@@ -79,6 +79,19 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" android:host="${serverHost}" android:pathPrefix="/g/" />
             </intent-filter>
+            <!-- A call link: the same two forms. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="familychat" android:host="call" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="${serverHost}" android:pathPrefix="/c/" />
+            </intent-filter>
         </activity>
 
         <service
@@ -122,6 +135,7 @@
         <receiver android:name=".sync.ReplyReceiver" android:exported="false" />
         <receiver android:name=".media.VoiceActionReceiver" android:exported="false" />
         <receiver android:name=".sync.ScheduledReceiver" android:exported="false" />
+        <receiver android:name=".sync.CallReminderReceiver" android:exported="false" />
 
         <!-- Lets the camera app write a new photo for us and lets other apps open a file the user chose to open or share.
              Access is granted per file and per use; nothing is readable otherwise. -->

@@ -26,6 +26,8 @@ import java.util.UUID
 private const val WAITING_OFFER_MAX_AGE_MS = 60_000L
 private const val MAX_EARLY_CANDIDATES = 200
 private const val MAX_WAITING_OFFERS = 20
+/** How many people a phone remembers as having the link of the room it is in. */
+private const val MAX_ROOM_PEOPLE = 32
 /** How many people can be in a group call: every two of them have a connection of their own. */
 const val MAX_GROUP_CALL = 8
 
@@ -52,6 +54,16 @@ class CallEngine(
     internal val replace: suspend (ChatMessage) -> Unit = record,
     /** Sends a reaction or a raised hand to one person in the call, now or not at all. */
     internal val sendExtra: suspend (toUserId: String, change: Content.Change) -> Boolean = { _, _ -> false },
+    /**
+     * Tells the server that this phone is in the room named [key] (see [app.familychat.protocol.CallLink.key]), in
+     * the call [callId], and hears who is there and which call runs. Null if the server could not be asked; throws
+     * [RoomFull] if it says that the room is full.
+     */
+    internal val enterRoom: suspend (key: String, callId: String, proof: String) -> app.familychat.protocol.RoomPresence? = { _, _, _ -> null },
+    /** Whom this phone's owner has blocked: they are not met in a call link's room either. */
+    internal val blocked: () -> Set<String> = { emptySet() },
+    /** Tells the server that this phone has left the room. */
+    internal val leaveRoom: suspend (key: String) -> Unit = { },
 ) : CallSignals {
     /** How long a call rings before the caller's phone gives up. */
     @Volatile var ringMs: Long = 45_000
@@ -63,6 +75,10 @@ class CallEngine(
     @Volatile var freshRingMs: Long = WAITING_OFFER_MAX_AGE_MS
     /** How many people can be in a group call. */
     @Volatile var groupCallMax: Int = MAX_GROUP_CALL
+    /** How long this phone waits alone in a call link's room before it gives up. */
+    @Volatile var roomWaitMs: Long = 15 * 60_000
+    /** How often a phone in a room tells the server so. */
+    @Volatile var roomBeatMs: Long = app.familychat.protocol.ROOM_BEAT_MS
 
     internal val _state = MutableStateFlow<CallState?>(null)
     /** The call this phone is in; after it ends, the ended call until the next one begins or [clear]. */
@@ -256,6 +272,7 @@ class CallEngine(
         val x = change.sanitized() ?: return
         if (fromUserId == selfUserId) return
         lock.withLock {
+            met(x.groupId, listOf(fromUserId))
             val c = current ?: return
             // Only someone who is in this very call with this phone is heard.
             if (c.callId != x.messageId || c.groupId != x.groupId) return
@@ -273,6 +290,83 @@ class CallEngine(
                 Content.Change.CALL_HAND -> group.hand(fromUserId, x.value == "1")
             }
         }
+    }
+
+    /**
+     * Comes into the room of a call link: into the call that runs there, or — nobody there yet — to wait for whoever
+     * comes. Nobody's phone rings. [camera]: with this phone's camera on.
+     */
+    suspend fun joinRoom(link: app.familychat.protocol.CallLink, camera: Boolean = link.video): RoomEntry = whole {
+        // The room is left on the server before it is entered again: the two must not overtake each other.
+        leaving?.join()
+        group.enterRoom(link, camera).also { if (it == RoomEntry.IN && room != null) startBeat() }
+    }
+
+    /**
+     * The room of the call link this phone is in. [people]: everyone who has shown that they have the link — in what
+     * the server passed on from them ([listed]), or by naming the room themselves, which nobody can without the link.
+     */
+    internal class Room(val link: app.familychat.protocol.CallLink) { val people = LinkedHashSet<String>() }
+    internal var room: Room? = null
+    private var beatJob: Job? = null
+    private var leaving: Job? = null
+
+    /** The members of a group (this phone included) — or, for the room this phone is in, everyone known to have its link. */
+    internal suspend fun people(groupId: String): List<String>? {
+        val r = room
+        return if (r != null && r.link.roomId == groupId) r.people.toList() + selfUserId else groupMembers(groupId)
+    }
+
+    /** [who] have the link of the room this phone is in, if [groupId] is that room. */
+    internal fun met(groupId: String?, who: Collection<String>) {
+        val r = room ?: return
+        if (groupId != r.link.roomId) return
+        val shutOut = blocked()
+        for (p in who) {
+            if (p == selfUserId || p in shutOut || p in r.people) continue
+            // The list has an end. Whoever is on it without a connection to this phone makes way: if they are still
+            // there, they are met again with the server's next word or their own.
+            if (r.people.size >= MAX_ROOM_PEOPLE) { val there = group.others().toSet(); r.people.firstOrNull { it !in there }?.let { r.people -= it } }
+            if (r.people.size < MAX_ROOM_PEOPLE) r.people += p
+        }
+    }
+
+    /**
+     * Whom the server's word on a room is believed about: those who show that they have the link — the server
+     * cannot put anyone into a call — without this phone itself and whomever its owner has blocked.
+     */
+    internal fun listed(link: app.familychat.protocol.CallLink, here: app.familychat.protocol.RoomPresence): List<String> {
+        val shutOut = blocked()
+        return here.proven(link).asSequence().filter { it != selfUserId && it !in shutOut }.distinct().toList()
+    }
+
+    /** Says to the server every [roomBeatMs] that this phone is still in the room, and sees to whoever it did not know of. */
+    private fun startBeat() {
+        beatJob?.cancel()
+        beatJob = scope.launch { while (true) { delay(roomBeatMs); if (!stillInRoom()) break } }
+    }
+
+    /** False if this phone is in no room. The server is asked without holding up the call. */
+    private suspend fun stillInRoom(): Boolean {
+        val (r, callId) = lock.withLock {
+            val r = room; val c = current
+            if (r == null || c == null || !c.room || c.groupId != r.link.roomId) return false
+            r to c.callId
+        }
+        val here = try { enterRoom(r.link.key(), callId, r.link.proof(selfUserId)) } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+        // Carried through whole: what follows may end the call, and with it this very job.
+        if (here != null) withContext(NonCancellable) { lock.withLock { if (room === r && current?.callId == callId) group.roomSeen(here) } }
+        return true
+    }
+
+    /** The call in a room is over for this phone: the server is told, and nothing of the room is kept. */
+    private fun leftRoom(c: CallState) {
+        val r = room ?: return
+        if (r.link.roomId != c.groupId) return
+        room = null
+        beatJob?.cancel(); beatJob = null
+        group.forgetRoom(r.link.roomId)
+        leaving = scope.launch { try { leaveRoom(r.link.key()) } catch (e: CancellationException) { throw e } catch (e: Exception) { } }
     }
 
     /** Joins the call that is running in a group. False if there is none (any more), or this phone is in a call. */
@@ -338,7 +432,7 @@ class CallEngine(
     override suspend fun onSignal(fromUserId: String, signal: Content.Call, serverTimestamp: Long, backlog: Boolean) {
         val s = signal.sanitized() ?: return
         if (fromUserId == selfUserId) return
-        if (s.groupId != null) { lock.withLock { group.onCall(fromUserId, s) }; return }
+        if (s.groupId != null) { lock.withLock { met(s.groupId, listOf(fromUserId)); group.onCall(fromUserId, s) }; return }
         lock.withLock {
             if (s.signal == CallSignal.OFFER) {
                 // What waited on the server may be over long ago; the hang-up, if there is one, comes right behind it.
@@ -398,7 +492,15 @@ class CallEngine(
     override suspend fun onGroupSignal(fromUserId: String, signal: Content.GroupCall, serverTimestamp: Long, backlog: Boolean) {
         val s = signal.sanitized() ?: return
         if (fromUserId == selfUserId) return
-        lock.withLock { group.onNews(fromUserId, s, serverTimestamp, backlog) }
+        lock.withLock {
+            if (room?.link?.roomId == s.groupId) {
+                // Nobody is rung in a room, and news that waited on the server are about a call this phone has long left.
+                if (s.kind == Content.GroupCall.RING || backlog) return
+                // Only who speaks has shown to have the link: the names they give are just names.
+                met(s.groupId, listOf(fromUserId))
+            }
+            group.onNews(fromUserId, s, serverTimestamp, backlog)
+        }
     }
 
     // Carried through whole: the screen that changed the group may close meanwhile, and a call half left keeps the microphone.
@@ -414,6 +516,8 @@ class CallEngine(
         group.backlogDone()
         // The connection to the server is (back) there: a hand that could not be reported while it was away.
         group.tellHand()
+        // In a room: the server may have lost sight of this phone meanwhile, and people came who were not told of it.
+        if (room != null) scope.launch { stillInRoom() }
     }
 
     /** Someone calls this phone, now. */
@@ -494,7 +598,7 @@ class CallEngine(
         if (mediaOpen) media.close(c.callId)
         mediaOpen = false; remoteOffer = null; earlyCandidates.clear()
         _state.value = c.copy(phase = CallPhase.ENDED, end = end)
-        if (c.groupId != null) { group.finished(c, end); ringKnock(); return }
+        if (c.groupId != null) { group.finished(c, end); leftRoom(c); ringKnock(); return }
         val outcome = when {
             c.connectedAt != null -> CallOutcome.ANSWERED
             c.outgoing -> when (end) {

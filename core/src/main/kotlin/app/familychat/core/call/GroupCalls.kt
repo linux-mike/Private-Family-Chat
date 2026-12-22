@@ -3,7 +3,9 @@ package app.familychat.core.call
 import app.familychat.core.msg.ChatMessage
 import app.familychat.core.msg.MsgKind
 import app.familychat.core.msg.MsgStatus
+import app.familychat.protocol.CallLink
 import app.familychat.protocol.CallSignal
+import app.familychat.protocol.RoomPresence
 import app.familychat.protocol.Content
 import app.familychat.protocol.HangupReason
 import app.familychat.protocol.groupChatId
@@ -16,6 +18,7 @@ import java.util.UUID
 /** A call nobody has said anything about for this long is forgotten: its last phone may have died without a word. */
 private const val ONGOING_MAX_AGE_MS = 12 * 3600_000L
 private const val MAX_WAITING_RINGS = 20
+private val ID = Regex("[0-9a-fA-F-]{36}")
 
 /**
  * Calls of a whole group. Nobody is in charge of such a call: every phone that is in it says so to the whole group
@@ -111,7 +114,7 @@ internal class GroupCalls(private val e: CallEngine) {
     private suspend fun tellGroup(kind: String, c: CallState, video: Boolean, members: Collection<String>, entering: Boolean = false): Boolean {
         val groupId = c.groupId ?: return false
         var any = false
-        for (p in e.groupMembers(groupId).orEmpty()) if (p != self) any = news(p, kind, c.callId, groupId, video, members, entering) || any
+        for (p in e.people(groupId).orEmpty()) if (p != self) any = news(p, kind, c.callId, groupId, video, members, entering) || any
         return any
     }
 
@@ -129,7 +132,7 @@ internal class GroupCalls(private val e: CallEngine) {
      */
     suspend fun start(groupId: String, video: Boolean, ring: Set<String>? = null): Boolean {
         if (e.current != null) return false
-        val people = e.groupMembers(groupId) ?: return false
+        val people = e.people(groupId) ?: return false
         if (self !in people || people.size < 2) return false
         if (joinRunning(groupId, video)) return true
         val others = people.filter { it != self }
@@ -152,10 +155,88 @@ internal class GroupCalls(private val e: CallEngine) {
         return true
     }
 
+    // ---- a call link's room
+
+    /**
+     * Goes into the room of a call link. The server says which call runs there and who is in it; this phone tells
+     * those people that it comes in, and they connect as in a group's call. If nobody is there it waits.
+     */
+    suspend fun enterRoom(link: CallLink, camera: Boolean): RoomEntry {
+        if (e.current != null) return RoomEntry.IN_A_CALL
+        // A link that names one of this phone's groups as its room is no call link: its call would pass for the group's.
+        if (!ID.matches(link.roomId) || e.groupMembers(link.roomId) != null) return RoomEntry.NOT_A_ROOM
+        val here = try { e.enterRoom(link.key(), UUID.randomUUID().toString(), link.proof(self)) }
+            catch (x: CancellationException) { throw x } catch (x: RoomFull) { return RoomEntry.FULL } catch (x: Exception) { null }
+        if (here == null || !ID.matches(here.callId)) return RoomEntry.NO_SERVER
+        val others = e.listed(link, here).filter { ID.matches(it) }
+        if (others.size >= e.groupCallMax) {
+            try { e.leaveRoom(link.key()) } catch (x: CancellationException) { throw x } catch (x: Exception) { }
+            return RoomEntry.FULL
+        }
+        val room = CallEngine.Room(link)
+        e.room = room
+        e.met(link.roomId, others)
+        val now = e.clock()
+        if (others.isEmpty()) {
+            val c = CallState(here.callId, self, outgoing = true, video = link.video, phase = CallPhase.CALLING, camera = camera, startedAt = now, groupId = link.roomId, room = true)
+            e._state.value = c
+            if (!open(c)) { e.finish(CallEnd.FAILED); return RoomEntry.IN }
+            waitAlone(c)
+        } else {
+            keep(GroupCallInfo(here.callId, link.roomId, link.video, others.first(), others.toSet(), now))
+            e._state.value = CallState(here.callId, others.first(), outgoing = false, video = link.video, phase = CallPhase.CONNECTING, camera = camera,
+                startedAt = now, groupId = link.roomId, room = true)
+            join()
+        }
+        return RoomEntry.IN
+    }
+
+    /** Alone in the room: this phone waits for whoever comes with the link, for a while. */
+    private fun waitAlone(c: CallState) {
+        val groupId = c.groupId ?: return
+        e.ringJob?.cancel()
+        e._state.value = c.copy(peerUserId = self, outgoing = true, phase = CallPhase.CALLING, members = emptyList())
+        keep(GroupCallInfo(c.callId, groupId, c.video, self, setOf(self), e.clock()))
+        e.ringJob = e.after(e.roomWaitMs, { e.ringJob = null }) {
+            val now = e.current
+            if (now?.callId == c.callId && now.phase == CallPhase.CALLING) e.finish(CallEnd.NO_ANSWER)
+        }
+    }
+
+    /**
+     * The server's word on the room this phone is in. Whoever is listed and not connected to this phone was not told
+     * of it (or it of them): they are told now, and connect as if they had just heard that this phone came in.
+     */
+    suspend fun roomSeen(here: RoomPresence) {
+        val c = e.current ?: return
+        val groupId = c.groupId ?: return
+        if (!c.room || c.phase == CallPhase.RINGING_HERE) return
+        val link = e.room?.link ?: return
+        val others = e.listed(link, here).filter { ID.matches(it) }
+        e.met(groupId, others)
+        if (here.callId != c.callId && legs.isEmpty()) {
+            // The room's call is another one than the call this phone waits in alone: it goes into that one.
+            if (c.phase == CallPhase.CALLING && others.isNotEmpty() && ID.matches(here.callId)) {
+                e.ringJob?.cancel(); e.ringJob = null
+                if (e.mediaOpen) e.media.close(c.callId)
+                e.mediaOpen = false
+                forget(groupId, c.callId)
+                keep(GroupCallInfo(here.callId, groupId, c.video, others.first(), others.toSet(), e.clock()))
+                e._state.value = c.copy(callId = here.callId, peerUserId = others.first(), outgoing = false, phase = CallPhase.CONNECTING, members = emptyList())
+                join()
+            }
+            return
+        }
+        for (p in others) if (!legs.containsKey(p)) news(p, Content.GroupCall.JOIN, c.callId, groupId, c.camera, legs.keys + self)
+    }
+
+    /** This phone has left the room: what it knew of the room's call is forgotten with it. */
+    fun forgetRoom(roomId: String) { _ongoing.value = _ongoing.value - roomId }
+
     /** Joins the call that is running in the group; [video]: with the camera on (null: as the call was started). */
     suspend fun joinRunning(groupId: String, video: Boolean?): Boolean {
         if (e.current != null) return false
-        val people = e.groupMembers(groupId) ?: return false
+        val people = e.people(groupId) ?: return false
         if (self !in people) return false
         val info = known(groupId) ?: return false
         if ((info.members - self).none { it in people }) return false
@@ -191,7 +272,7 @@ internal class GroupCalls(private val e: CallEngine) {
         val c = e.current ?: return
         val groupId = c.groupId ?: return
         e.ringJob?.cancel(); e.ringJob = null
-        val people = e.groupMembers(groupId).orEmpty()
+        val people = e.people(groupId).orEmpty()
         val info = known(groupId)?.takeIf { it.callId == c.callId }
         val others = info?.members.orEmpty().filter { it != self && it in people }.toSet()
         if (info == null || others.isEmpty()) { e.finish(CallEnd.HUNG_UP); return }   // it ended a moment ago
@@ -243,6 +324,9 @@ internal class GroupCalls(private val e: CallEngine) {
         // The last other person is gone: the call is over for this phone too.
         val now = e.current ?: return
         if (legs.isEmpty() && now.phase != CallPhase.CALLING && now.phase != CallPhase.RINGING_HERE) {
+            // In a room, nobody was reached yet: whoever the server listed is gone (a phone that died without a
+            // word is listed for a moment longer). This phone waits, like the first one in a room.
+            if (now.room && now.connectedAt == null) { waitAlone(now); return }
             tellGroup(Content.GroupCall.LEAVE, now, false, emptyList())
             e.finish(if (now.connectedAt != null) CallEnd.HUNG_UP else CallEnd.FAILED)
         }
@@ -252,7 +336,7 @@ internal class GroupCalls(private val e: CallEngine) {
 
     /** A member says: a call rings / I am in / I left. */
     suspend fun onNews(from: String, s: Content.GroupCall, serverTimestamp: Long, backlog: Boolean) {
-        val people = e.groupMembers(s.groupId) ?: return
+        val people = e.people(s.groupId) ?: return
         if (self !in people || from !in people) return
         val c = e.current
         val sameGroup = c != null && c.groupId == s.groupId
@@ -360,7 +444,7 @@ internal class GroupCalls(private val e: CallEngine) {
         for (l in legs.values) l.timer?.cancel()
         legs.clear()
         e._state.value = CallState(callId, starter, outgoing = false, video = video || c.video, phase = CallPhase.CONNECTING,
-            camera = c.camera, startedAt = c.startedAt, groupId = c.groupId)
+            camera = c.camera, startedAt = c.startedAt, groupId = c.groupId, room = c.room)
         join()
     }
 
@@ -376,7 +460,7 @@ internal class GroupCalls(private val e: CallEngine) {
 
     /** Who is in the group has changed: nobody who is not in it stays in its call, this phone included. */
     suspend fun groupChanged(groupId: String) {
-        val people = e.groupMembers(groupId)
+        val people = e.people(groupId)
         val c = e.current?.takeIf { it.groupId == groupId && !it.over }
         if (people == null || self !in people) {
             if (c != null) {
@@ -414,7 +498,7 @@ internal class GroupCalls(private val e: CallEngine) {
     /** A signal about one connection of a group's call. */
     suspend fun onCall(from: String, s: Content.Call) {
         val groupId = s.groupId ?: return
-        val people = e.groupMembers(groupId) ?: return
+        val people = e.people(groupId) ?: return
         if (self !in people || from !in people) return
         val c = e.current
         if (c == null || c.groupId != groupId || c.callId != s.callId || c.phase == CallPhase.RINGING_HERE) {
@@ -503,7 +587,7 @@ internal class GroupCalls(private val e: CallEngine) {
             }
         }
         val seconds = c.connectedAt?.let { ((e.clock() - it) / 1000).coerceIn(0, Int.MAX_VALUE.toLong()).toInt() } ?: 0
-        val line = ChatMessage(c.callId, groupChatId(groupId), c.outgoing, CallRecord(c.video, outcome, seconds).encode(), c.startedAt, null,
+        val line = ChatMessage(c.callId, groupChatId(groupId), c.outgoing, CallRecord(c.video, outcome, seconds, link = c.room).encode(), c.startedAt, null,
             if (c.outgoing) MsgStatus.SENT else MsgStatus.RECEIVED_READ, MsgKind.CALL, senderUserId = if (c.outgoing) null else c.peerUserId)
         // A call first missed or declined and then joined after all keeps one line, and it says that it was taken.
         try { if (outcome == CallOutcome.ANSWERED) e.replace(line) else e.record(line) } catch (x: CancellationException) { throw x } catch (x: Exception) { }

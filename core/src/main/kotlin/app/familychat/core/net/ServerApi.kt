@@ -50,6 +50,13 @@ class ServerApi(
      */
     suspend fun turn(): app.familychat.protocol.TurnServers = call("GET", "/v1/turn", using = quick)
 
+    /** "This phone is in the room [key], in the call [callId]" — the answer says which call runs there and who is in it. */
+    suspend fun enterRoom(key: String, callId: String, proof: String = ""): app.familychat.protocol.RoomPresence =
+        call("PUT", "/v1/call-rooms/${enc(key)}", body(app.familychat.protocol.RoomEnter(callId, proof)), using = quick)
+    suspend fun leaveRoom(key: String) { raw("DELETE", "/v1/call-rooms/${enc(key)}") }
+    /** Who is in the room right now, without going in. */
+    suspend fun peekRoom(key: String): app.familychat.protocol.RoomPresence = call("GET", "/v1/call-rooms/${enc(key)}", using = quick)
+
     private val quick: OkHttpClient by lazy { client.newBuilder().callTimeout(4, TimeUnit.SECONDS).build() }
     suspend fun bundle(userId: String, deviceId: Int): PreKeyBundleDto = call("GET", "/v1/users/${enc(userId)}/devices/$deviceId/bundle")
     suspend fun replenish(req: ReplenishRequest): PreKeyCount = call("POST", "/v1/prekeys", body(req))

@@ -18,6 +18,28 @@ b.href='familychat://group/'+c;
 try{var s=atob(c.replace(/-/g,'+').replace(/_/g,'/'));var u=decodeURIComponent(Array.prototype.map.call(s,function(x){return'%'+('00'+x.charCodeAt(0).toString(16)).slice(-2)}).join(''));
 var n=JSON.parse(u).n;if(typeof n==='string'&&n){document.getElementById('name').textContent=n.slice(0,100)}}catch(e){}})();"""
 
+    /** A call link carries its room after "#" in the same way: these lines hand it to the app. */
+    const val CALL_SCRIPT = """(function(){var c=location.hash.slice(1).toLowerCase();var b=document.getElementById('open');
+if(!/^[0-9a-f]{32}[va]$/.test(c)){document.getElementById('none').hidden=false;b.hidden=true;return}
+b.href='familychat://call/'+c;
+document.getElementById('kind').textContent=c.slice(-1)==='v'?'Video call':'Voice call'})();"""
+
+    val CALL_SCRIPT_HASH: String = java.util.Base64.getEncoder().encodeToString(java.security.MessageDigest.getInstance("SHA-256").digest(CALL_SCRIPT.toByteArray()))
+
+    /** The page behind a call link. The same for every call: which one it is stays in the browser. */
+    fun call(release: AppRelease? = null): String = page("Family Chat call", """<h1>You are invited to a Family Chat call</h1>
+<div class="code" id="kind" style="font-family:inherit;letter-spacing:0">Call</div>
+<p id="none" hidden>This link is not complete. Ask for it again.</p>
+""" + (if (release == null) """<a class="btn" id="open" href="familychat://call/">Open in Family Chat</a>
+<p>You need the Family Chat app and an account on this server to join. Nobody is rung: you come into the call, and
+whoever else has the link can come too.</p>"""
+        else """<a class="btn" id="open" href="familychat://call/">Open in Family Chat</a>
+<p class="small">You need the Family Chat app and an account on this server to join. Nobody is rung: you come into the
+call, and whoever else has the link can come too. No app yet? Get it here, then ask a member for an invitation to
+Family Chat, and come back to this page.</p>
+${getTheApp(release)}""") + """
+<script>$CALL_SCRIPT</script>""")
+
     /** The fingerprint of [GROUP_SCRIPT], as the browser's rule for the page names it. */
     val GROUP_SCRIPT_HASH: String = java.util.Base64.getEncoder().encodeToString(java.security.MessageDigest.getInstance("SHA-256").digest(GROUP_SCRIPT.toByteArray()))
 

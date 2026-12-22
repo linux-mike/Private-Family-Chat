@@ -111,14 +111,23 @@ data class Poll(val question: String, val options: List<String>, val multiple: B
 
 /** Something that takes place at a time. People say whether they come with [Content.Change.RSVP]; its writer can call it off. */
 @Serializable
-data class Event(val title: String, val description: String = "", val startsAt: Long, val endsAt: Long? = null, val place: String = "", val cancelled: Boolean = false) {
+data class Event(val title: String, val description: String = "", val startsAt: Long, val endsAt: Long? = null, val place: String = "", val cancelled: Boolean = false,
+                 /** A call that goes with it: the code of a call link ([CallLink.code]), or empty. Whoever has the event can come into that call. */
+                 val call: String = "") {
+    /** The call set for this event, if it has one. */
+    fun callLink(): CallLink? = if (CALL_CODE.matches(call)) CallLink.decode(call) else null
+
     fun sanitized(): Event? {
         val name = title.clip(MAX_EVENT_TITLE).ifEmpty { return null }
         if (startsAt !in 1..LATEST) return null
         // Called off as sent: only its writer sends an event, and sends it again to a phone that missed it.
-        return Event(name, description.clip(MAX_EVENT_DESCRIPTION), startsAt, endsAt?.takeIf { it in (startsAt + 1)..LATEST }, place.clip(MAX_PLACE_NAME), cancelled)
+        return Event(name, description.clip(MAX_EVENT_DESCRIPTION), startsAt, endsAt?.takeIf { it in (startsAt + 1)..LATEST }, place.clip(MAX_PLACE_NAME), cancelled,
+            // the code alone, nothing around it: an address of somewhere else is not a call of this event
+            call.takeIf { CALL_CODE.matches(it) && CallLink.decode(it) != null }.orEmpty())
     }
-    private companion object { const val LATEST = 4_102_444_800_000   // the year 2100
+    private companion object {
+        const val LATEST = 4_102_444_800_000   // the year 2100
+        val CALL_CODE = Regex("[0-9a-f]{32}[va]")
     }
 }
 

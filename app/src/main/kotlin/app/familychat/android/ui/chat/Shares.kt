@@ -31,6 +31,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Event
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material3.ButtonDefaults
@@ -97,6 +99,8 @@ sealed interface ShareAction {
     data object ShowGuests : ShareAction
     data object AddToCalendar : ShareAction
     data object CancelEvent : ShareAction
+    /** Come into the call that was set for an event. */
+    data class JoinCall(val link: app.familychat.protocol.CallLink) : ShareAction
     /** Open the chat with a member whose card this is. */
     data class Message(val userId: String) : ShareAction
     data object SaveContact : ShareAction
@@ -246,6 +250,7 @@ private fun EventCard(e: Event, answers: Map<String, String>, selfId: String, ow
                       onAction: ((ShareAction) -> Unit)?, canAnswer: Boolean, zone: ZoneId, locale: Locale) {
     val guests = remember(answers) { attendance(answers) }
     val mine = answers[selfId]
+    val call = remember(e.call) { e.callLink() }
     Row(verticalAlignment = Alignment.Top) {
         Box(Modifier.size(40.dp).clip(CircleShape).background(accent.copy(alpha = 0.18f)), contentAlignment = Alignment.Center) {
             Icon(Icons.Filled.Event, null, Modifier.size(22.dp), tint = accent)
@@ -259,6 +264,11 @@ private fun EventCard(e: Event, answers: Map<String, String>, selfId: String, ow
                 Icon(Icons.Filled.Place, null, Modifier.size(16.dp), tint = quiet)
                 Spacer(Modifier.width(4.dp))
                 Text(e.place, color = fg, style = MaterialTheme.typography.bodyMedium)
+            }
+            if (call != null && !e.cancelled) Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(if (call.video) Icons.Filled.Videocam else Icons.Filled.Call, null, Modifier.size(16.dp), tint = quiet)
+                Spacer(Modifier.width(4.dp))
+                Text(stringResource(if (call.video) R.string.call_video else R.string.call_voice), color = fg, style = MaterialTheme.typography.bodyMedium)
             }
             if (e.description.isNotEmpty()) Text(e.description, color = fg, style = MaterialTheme.typography.bodyMedium, maxLines = 6, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 4.dp))
@@ -290,6 +300,8 @@ private fun EventCard(e: Event, answers: Map<String, String>, selfId: String, ow
         }
     }
     FlowRow(Modifier.padding(top = 2.dp)) {
+        // the call of an event can be gone into at any time: whoever is first waits there for the others
+        if (call != null) CardButton(stringResource(R.string.call_link_join), accent, Modifier, onAction?.let { { it(ShareAction.JoinCall(call)) } })
         CardButton(stringResource(R.string.event_add_to_calendar), accent, Modifier, onAction?.let { { it(ShareAction.AddToCalendar) } })
         if (own && canAnswer) CardButton(stringResource(R.string.event_cancel), accent, Modifier, onAction?.let { { it(ShareAction.CancelEvent) } })
     }

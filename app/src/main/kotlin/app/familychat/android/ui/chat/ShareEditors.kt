@@ -57,6 +57,9 @@ import app.familychat.core.msg.attendance
 import app.familychat.core.msg.tally
 import app.familychat.protocol.ContactCard
 import app.familychat.protocol.Event
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material3.FilterChip
+import app.familychat.protocol.CallLink
 import app.familychat.protocol.MAX_EVENT_DESCRIPTION
 import app.familychat.protocol.MAX_EVENT_TITLE
 import app.familychat.protocol.MAX_PLACE_NAME
@@ -113,7 +116,11 @@ fun EventEditorDialog(onDismiss: () -> Unit, now: Long = System.currentTimeMilli
     var place by rememberSaveable { mutableStateOf("") }
     var start by rememberSaveable { mutableStateOf(nextFullHour(now, zone)) }
     var end by rememberSaveable { mutableStateOf<Long?>(null) }
-    val event = Share(event = Event(name, description, start, end, place)).sanitized()?.event?.takeIf { it.startsAt > now && (end == null || it.endsAt != null) }
+    // a call for the event: 0 none, 1 voice, 2 video. Its room is made once, whatever is chosen meanwhile.
+    var call by rememberSaveable { mutableStateOf(0) }
+    val room = rememberSaveable { CallLink.new(true).roomId }
+    val code = if (call == 0) "" else CallLink(room, video = call == 2).code()
+    val event = Share(event = Event(name, description, start, end, place, call = code)).sanitized()?.event?.takeIf { it.startsAt > now && (end == null || it.endsAt != null) }
     AlertDialog(onDismissRequest = onDismiss, title = { Text(stringResource(R.string.event_new)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -132,6 +139,15 @@ fun EventEditorDialog(onDismiss: () -> Unit, now: Long = System.currentTimeMilli
                     label = { Text(stringResource(R.string.event_place)) }, keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences))
                 OutlinedTextField(description, { description = it.take(MAX_EVENT_DESCRIPTION) }, Modifier.fillMaxWidth().testTag("event-description"), maxLines = 4,
                     label = { Text(stringResource(R.string.event_description)) }, keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences))
+                Text(stringResource(R.string.event_call), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+                androidx.compose.foundation.layout.FlowRow(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for ((kind, label, tag) in listOf(Triple(0, R.string.event_call_none, "event-call-none"), Triple(1, R.string.call_link_kind_voice, "event-call-voice"),
+                        Triple(2, R.string.call_link_kind_video, "event-call-video"))) {
+                        FilterChip(selected = call == kind, onClick = { call = kind }, label = { Text(stringResource(label)) }, modifier = Modifier.testTag(tag))
+                    }
+                }
+                if (call != 0) Text(stringResource(R.string.event_call_hint), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },
         confirmButton = { TextButton({ event?.let(onSend) }, enabled = event != null) { Text(stringResource(R.string.send)) } },

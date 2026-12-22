@@ -84,6 +84,9 @@ private fun imageType(b: ByteArray): ContentType? = when {
 }
 
 private fun uuidOrNull(s: String?): UUID? = s?.let { runCatching { UUID.fromString(it) }.getOrNull() }
+private val ROOM_KEY = Regex("[0-9a-f]{64}")
+private val ROOM_CALL = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+private val ROOM_PROOF = Regex("[0-9a-f]{64}")
 
 fun Route.apiRoutes(deps: Deps) {
     get("/v1/health") { call.respond(buildJsonObject { put("ok", true) }) }
@@ -104,6 +107,39 @@ fun Route.apiRoutes(deps: Deps) {
     get("/g/{rest...}") {
         call.pageHeaders(script = InvitePage.GROUP_SCRIPT_HASH)
         call.respondText(InvitePage.group(io { deps.appFiles.release() }), ContentType.Text.Html)
+    }
+
+    // A call link: one page for all of them, like a group's link.
+    get("/c/{rest...}") {
+        call.pageHeaders(script = InvitePage.CALL_SCRIPT_HASH)
+        call.respondText(InvitePage.call(io { deps.appFiles.release() }), ContentType.Text.Html)
+    }
+
+    // The rooms of call links: who is in one right now. The phones name a room by something only they can work
+    // out from the link; nothing is kept beyond the moment (see CallRooms).
+    fun io.ktor.server.application.ApplicationCall.roomKey(): String =
+        parameters["key"].orEmpty().takeIf { ROOM_KEY.matches(it) } ?: badRequest("no such room")
+    suspend fun io.ktor.server.application.ApplicationCall.roomMember(): String {
+        val who = requireDevice(deps).userId.toString()
+        if (!deps.callRoomLimiter.allow(who)) throw ApiException(HttpStatusCode.TooManyRequests, "rate_limited", "too many requests")
+        return who
+    }
+    get("/v1/call-rooms/{key}") {
+        call.roomMember()
+        call.respond(deps.callRooms.peek(call.roomKey()))
+    }
+    put("/v1/call-rooms/{key}") {
+        val who = call.roomMember()
+        val key = call.roomKey()
+        val enter = call.receive<app.familychat.protocol.RoomEnter>()
+        val callId = enter.callId
+        if (!ROOM_CALL.matches(callId)) badRequest("no such call")
+        if (enter.proof.isNotEmpty() && !ROOM_PROOF.matches(enter.proof)) badRequest("no such proof")
+        call.respond(deps.callRooms.enter(key, who, callId.lowercase(), enter.proof) ?: throw ApiException(HttpStatusCode.Conflict, "room_full", "the call is full"))
+    }
+    delete("/v1/call-rooms/{key}") {
+        deps.callRooms.leave(call.roomKey(), call.roomMember())
+        call.respond(buildJsonObject { put("ok", true) })
     }
 
     // The app itself, for people who do not have it yet and for phones that update. One fixed file: nothing in the

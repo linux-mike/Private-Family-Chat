@@ -130,6 +130,22 @@ class ShareTest {
         assertEquals(card, card.sanitized())
     }
 
+    @Test fun `an event can carry a call, and only a real call link counts as one`() {
+        val link = CallLink("3f2a9c1e-5b7d-4e8a-9f01-23456789abcd", video = true)
+        val e = Share(event = Event("Family call", startsAt = 1_800_000_000_000, call = link.code())).sanitized()!!.event!!
+        assertEquals(link.code(), e.call)
+        assertEquals(link, e.callLink())
+        assertEquals(text(Share(event = e)), roundTrip(text(Share(event = e))))
+        for (bad in listOf("hello", "https://elsewhere.example.org/c/#" + link.code(), link.code().uppercase(), link.code() + "x", link.code().dropLast(1), " " + link.code())) {
+            val cleaned = Share(event = Event("t", startsAt = 1_800_000_000_000, call = bad)).sanitized()!!.event!!
+            assertEquals("", cleaned.call, bad); assertNull(cleaned.callLink(), bad)
+        }
+        assertNull(Event("t", startsAt = 1_800_000_000_000).callLink())
+        // a phone that does not know of calls in events reads the event all the same
+        val old = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }.decodeFromString(Share.serializer(), """{"event":{"title":"t","startsAt":1800000000000,"call":"${link.code()}","later":1}}""")
+        assertEquals("t", old.event?.title)
+    }
+
     @Test fun `an event its writer sends as called off stays called off`() {
         // only its writer sends an event, and sends it again to a phone that missed it
         assertEquals(true, Share(event = Event("t", startsAt = 1_800_000_000_000, cancelled = true)).sanitized()?.event?.cancelled)

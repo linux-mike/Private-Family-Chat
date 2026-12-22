@@ -64,6 +64,7 @@ class CallNotifier(private val context: Context, private val container: AppConta
     /** Whom a call is with, as Android shows it: the person, or — a group's call — the group. */
     private suspend fun with(s: CallState): Person {
         val groupId = s.groupId ?: return person(s.peerUserId)
+        if (s.room) return Person.Builder().setName(context.getString(R.string.call_link_title)).setKey(groupChatId(groupId)).setImportant(true).build()
         return Person.Builder().setName(container.groups.group(groupId)?.name?.takeIf { it.isNotBlank() } ?: context.getString(R.string.unknown_name))
             .setKey(groupChatId(groupId)).setImportant(true).build()
     }
@@ -129,7 +130,7 @@ class CallNotifier(private val context: Context, private val container: AppConta
         val who = with(s)
         b.setContentTitle(who.name)
             .setContentText(context.getString(when (s.phase) {
-                CallPhase.CALLING -> R.string.call_calling
+                CallPhase.CALLING -> if (s.room) R.string.call_link_waiting else R.string.call_calling
                 CallPhase.RINGING_THERE -> R.string.call_ringing
                 CallPhase.CONNECTING -> R.string.call_connecting
                 else -> if (s.video) R.string.call_ongoing_video else R.string.call_ongoing_voice

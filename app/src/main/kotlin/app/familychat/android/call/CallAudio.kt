@@ -68,7 +68,8 @@ class CallAudio(private val context: Context) {
     /** The call has the camera on: nobody holds it to the ear. */
     private var loud = false
     /** The tone of a second caller is sounding. */
-    private var knocking = false
+    /** The tone that tells of a call that waits is sounding. */
+    var knocking = false; private set
     private val plugged = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) = refresh()
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) = refresh()

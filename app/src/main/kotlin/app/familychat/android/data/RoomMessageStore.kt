@@ -145,6 +145,8 @@ class RoomMessageStore(db: AppDb, private val clock: () -> Long = System::curren
     /** All messages of one chat, oldest → newest in insertion order. */
     /** Calls made, taken and missed, newest first. */
     fun calls(): Flow<List<ChatMessage>> = dao.callsFlow().map { list -> list.map { it.toChatMessage() } }
+    /** Messages with an event that has a call. */
+    fun eventCalls(): Flow<List<ChatMessage>> = dao.eventCallsFlow().map { list -> list.map { it.toChatMessage() } }
 
     fun messages(peerUserId: String): Flow<List<ChatMessage>> =
         dao.messagesFlow(peerUserId).map { list -> list.map { it.toChatMessage() } }
