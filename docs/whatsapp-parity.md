@@ -179,7 +179,7 @@ backup rows marked E belong to step I.
 
 | WhatsApp | Here |
 |---|---|
-| Download page and updates | done (0.5.0): `/download` and the invitation page offer the app; the app updates itself from the own server |
+| Download page and updates | done (0.5.0; notification about a new version from 0.6.2): `/download` and the invitation page offer the app; the app updates itself from the own server |
 | Move chats to a new phone by QR | E |
 | Storage management (largest files, per chat) | E |
 | Export chat | E |

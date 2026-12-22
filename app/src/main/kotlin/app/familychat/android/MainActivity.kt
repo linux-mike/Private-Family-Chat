@@ -87,6 +87,8 @@ class MainActivity : ComponentActivity() {
         if (container.session.value is Session.Active) ConnectionService.start(this)
         // Updates come from the server, not a store: look for one when the app is opened (at most every few hours).
         container.scope.launch { container.updater.check() }
+        // The banner above the chats says it now.
+        app.familychat.android.update.hideUpdateNotification(this)
         // A call is ringing and the app was opened by hand (its notifications may be switched off, so there was no
         // banner to tap): the call comes first.
         if (container.calls.state.value?.let { !it.over && it.phase == CallPhase.RINGING_HERE } == true) CallActivity.show(this)

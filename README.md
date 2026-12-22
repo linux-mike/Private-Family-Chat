@@ -8,7 +8,7 @@ A private messenger for family and friends: an Android app plus a small server t
 - **No Google services, no analytics, no advertising, no AI.**
 - Everything runs on your own machine, in three Docker containers.
 
-What works today (version 0.6.1): one-to-one chats and groups, delivered/read ticks, typing indicator, photos,
+What works today (version 0.6.2): one-to-one chats and groups, delivered/read ticks, typing indicator, photos,
 videos, documents, voice messages, voice and video calls between two people and in groups (up to 8 people, phone
 to phone, joinable while they run), a Calls tab, notifications with reply, security codes, invites by link or QR
 code with the app download, updates from your own server, member administration. What is planned next is listed in
@@ -223,7 +223,9 @@ Two members can compare the **security code** the app shows for their chat to be
 Server: `deploy/deploy.sh` again. It restarts only these containers; the database and the files stay.
 
 App: raise `versionCode` and `versionName` in `app/build.gradle.kts`, build, and run `deploy/publish-app.sh`.
-Each phone asks the server when the app is opened (at most every few hours) and shows **Update available** above
+Each phone asks the server when the app is opened and, from 0.6.2, about every six hours while it runs in the
+background; whoever does not have the app open then gets an **Update available** notification, once per version.
+The app shows **Update available** above
 the chats; one tap downloads the file, checks it against the published checksum and opens Android's installer.
 Android asks the person to confirm — the first time also to allow Family Chat to install apps — and it accepts only
 a file signed with your key. Settings → Version looks for an update at once. Phones with a version older than 0.5.0

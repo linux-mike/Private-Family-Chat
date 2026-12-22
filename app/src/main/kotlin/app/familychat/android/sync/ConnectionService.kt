@@ -21,7 +21,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ProcessLifecycleOwner
 
 /**
  * Keeps the process alive so the encrypted connection stays open without any push service.
@@ -46,6 +49,17 @@ class ConnectionService : Service() {
         scope.launch {
             (application as FamilyChatApp).container.connState.collect { nm.notify(ID, build(it == ConnState.CONNECTED)) }
         }
+        // Updates come from the server, not a store. Whoever does not open the app is told with a notification; the
+        // updater itself asks the server at most every few hours, and again sooner if it could not be reached.
+        scope.launch {
+            val c = (application as FamilyChatApp).container
+            while (true) {
+                c.updater.check()
+                val open = ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+                c.updateNotice.onState(c.updater.state.value, appOpen = open)
+                delay(UPDATE_LOOK_EVERY_MS)
+            }
+        }
     }
 
     private fun build(connected: Boolean): Notification = NotificationCompat.Builder(this, CHANNEL)
@@ -63,6 +77,7 @@ class ConnectionService : Service() {
     companion object {
         private const val CHANNEL = "connection"
         private const val ID = 1
+        private const val UPDATE_LOOK_EVERY_MS = 3600_000L
         fun start(context: Context) {
             // Android may refuse a start from the background; the next time the app is opened it starts again.
             runCatching { ContextCompat.startForegroundService(context, Intent(context, ConnectionService::class.java)) }

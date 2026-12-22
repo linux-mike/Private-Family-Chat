@@ -270,10 +270,12 @@
     <string name="settings_relay_body">Calls go through the Family Chat server, so the person you call can\'t see your network address. Sound and picture stay end-to-end encrypted. Call quality may be a little lower.</string>
     <string name="update_available">Update available</string>
     <string name="update_available_body">Family Chat %1$s is ready on your server.</string>
+    <string name="update_notice_body">Family Chat %1$s is ready. Tap to update.</string>
+    <string name="channel_updates">App updates</string>
     <string name="update_action">Update</string>
     <string name="update_downloading">Downloading the update… %1$d %%</string>
     <string name="update_ready">Update downloaded</string>
-    <string name="update_ready_body">Tap Install. Android asks you to confirm; your chats stay.</string>
+    <string name="update_ready_body">Tap Install and confirm. The first time, Android asks you to allow installs from Family Chat: tap Settings, switch it on and go back. Your chats stay.</string>
     <string name="update_install">Install</string>
     <string name="update_failed">The update could not be downloaded</string>
     <string name="update_retry">Try again</string>
