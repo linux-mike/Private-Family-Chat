@@ -165,7 +165,7 @@ private fun MainNav(account: AccountEntity, chatToOpen: String?, onChatOpened: (
         composable("group/{id}/add") { entry -> AddMembersScreen(entry.arguments?.getString("id").orEmpty(), onBack = back) }
         composable("contact/{id}") { entry ->
             val id = entry.arguments?.getString("id").orEmpty()
-            ContactScreen(id, account.isAdmin, onBack = back, onMessage = { openChat(id) }, onMedia = { media(id) })
+            ContactScreen(id, account.isAdmin, onBack = back, onMessage = { openChat(id) }, onMedia = { media(id) }, onGroup = { openChat(it) })
         }
         composable("media/{id}") { entry ->
             val id = entry.arguments?.getString("id").orEmpty()

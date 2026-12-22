@@ -205,7 +205,9 @@ fun ChatScreen(peerUserId: String, onBack: () -> Unit, onContact: () -> Unit, on
     val group by remember(groupId) { if (groupId != null) c.groups.groupFlow(groupId) else flowOf(null) }.collectAsStateWithLifecycle(initialValue = null)
     val members = group?.members?.map { it.userId }
     val heard = remember(selfId, members) { { m: ChatMessage -> m.heard(selfId, members) } }
-    CompositionLocalProvider(LocalChatFontScale provides size.scale, LocalTransferProgress provides transferProgress, LocalHeard provides heard) { ChatContent(peerUserId, onBack, onContact, onMedia, onView, onOpenChat, onInfo, onSearch) }
+    val own by c.selfMember.collectAsStateWithLifecycle()
+    CompositionLocalProvider(LocalChatFontScale provides size.scale, LocalTransferProgress provides transferProgress, LocalHeard provides heard,
+        LocalOwnName provides own?.displayName.orEmpty()) { ChatContent(peerUserId, onBack, onContact, onMedia, onView, onOpenChat, onInfo, onSearch) }
 }
 
 @Composable
@@ -238,6 +240,13 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
     val blockedIds by c.blockedIds.collectAsStateWithLifecycle()
     val isBlocked = !isGroup && peerUserId in blockedIds
     val canSend = if (isGroup) inGroup else !removed && !isBlocked
+    // In a group where only admins write, everybody else still reacts, votes and pins: only words are the admins'.
+    val canWrite = canSend && group?.maySend(selfId) != false
+    val groupAdmin = group?.isAdmin(selfId) == true
+    val everyone = stringResource(R.string.mention_all)
+    val mentionable = remember(group, people, everyone) {
+        group?.let { g -> app.familychat.core.text.mentionable(g, selfId, everyone) { people[it]?.displayName } }.orEmpty()
+    }
     var confirmBlock by remember { mutableStateOf(false) }
     val admins = remember(people, peerUserId, selfId) { people.values.filter { it.isAdmin && !it.removed && it.userId != peerUserId && it.userId != selfId }.map { it.displayName } }
     val canReport = !isGroup && admins.isNotEmpty()
@@ -298,7 +307,7 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
     var flash by remember { mutableStateOf<String?>(null) }
     var pickMenu by remember { mutableStateOf(false) }
     val selected = remember(messages, picked) { if (picked.isEmpty()) emptyList() else messages.filter { it.kind == MsgKind.TEXT && it.pickKey() in picked } }
-    val actions = selectionActions(selected, System.currentTimeMillis(), c.editWindowMs, c.deleteWindowMs, canSend)
+    val actions = selectionActions(selected, System.currentTimeMillis(), c.editWindowMs, c.deleteWindowMs, canSend, admin = groupAdmin, canWrite = canWrite)
     // the messages pinned to the top; a pin ends by itself, so the clock is looked at now and then
     val clock by produceState(System.currentTimeMillis()) { while (true) { delay(30_000); value = System.currentTimeMillis() } }
     val pins = remember(messages, clock) { pinnedMessages(messages, clock) }
@@ -536,7 +545,7 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
                                     val light by animateColorAsState(if (isPicked || flash == key) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else Color.Transparent, label = "picked")
                                     Box(Modifier.fillMaxWidth().padding(top = if (key in runs.first) 6.dp else 0.dp).background(light).semantics { this.selected = isPicked }
                                         .padding(horizontal = 10.dp, vertical = 1.dp)) {
-                                        SwipeToReply(enabled = canSend && !m.deleted && picked.isEmpty(), onReply = { stopEditing(); replyKey = m.pickKey() }) {
+                                        SwipeToReply(enabled = canWrite && !m.deleted && picked.isEmpty(), onReply = { stopEditing(); replyKey = m.pickKey() }) {
                                             CompositionLocalProvider(LocalPicking provides picked.isNotEmpty()) { Bubble(m, selfId, ::nameOf,
                                                 inGroupChat = isGroup,
                                                 sender = m.senderUserId?.takeIf { isGroup && !m.outgoing && key in runs.first }?.let { id -> Sender(id, nameOf(id), people[id]?.avatarVersion ?: 0) },
@@ -601,9 +610,17 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
                     textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else if (isBlocked) {
                 BlockedBar { scope.launch { c.unblock(peerUserId) } }
+            } else if (!canWrite) {
+                Text(stringResource(R.string.group_only_admins_send), Modifier.fillMaxWidth().padding(16.dp).navigationBarsPadding(),
+                    textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
                 val answered = replyTo
                 val changed = editing
+                // "@" and the beginning of a name, in a group: who is meant?
+                val calling = if (isGroup && changed == null) app.familychat.core.text.mentionQuery(draft) else null
+                if (calling != null) MentionPicker(app.familychat.core.text.mentionCandidates(calling, mentionable),
+                    avatar = { id -> if (id == app.familychat.protocol.MENTION_ALL) GroupAvatar(groupId.orEmpty(), group?.photo, size = 32.dp) else Avatar(id, nameOf(id), people[id]?.avatarVersion ?: 0, size = 32.dp) },
+                    onPick = { name -> draft = app.familychat.core.text.withMention(draft, name) })
                 ScheduledBar(waiting) { showWaiting = true }
                 Composer(peerUserId, draft,
                     onDraftChange = {

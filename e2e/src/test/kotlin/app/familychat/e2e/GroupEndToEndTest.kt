@@ -105,7 +105,8 @@ class GroupEndToEndTest {
         d.engine.sendText(g.chatId, "thanks for adding me")
         eventually { assertEquals(listOf("thanks for adding me"), a.heard(g)); assertEquals(listOf("thanks for adding me"), c.heard(g)) }
 
-        assertFailsWith<IllegalStateException>("only an admin changes the group") { b.engine.renameGroup(g.id, "B's club") }
+        // Since 0.10.0 a member of a new group may rename it (GroupRulesEndToEndTest); who is in charge stays with the admins.
+        assertFailsWith<IllegalStateException>("only an admin makes admins") { b.engine.setAdmin(g.id, c.userId, true) }
         a.engine.setAdmin(g.id, b.userId, true)
         eventually { assertTrue(b.knows(g).isAdmin(b.userId)) }
         b.engine.renameGroup(g.id, "B's club")

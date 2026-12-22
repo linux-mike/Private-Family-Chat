@@ -1,5 +1,8 @@
 package app.familychat.android
 
+import app.familychat.core.text.mentionedIn
+import app.familychat.core.text.mentionable
+import app.familychat.core.msg.mentions
 import app.familychat.android.media.VoiceNotice
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -300,7 +303,7 @@ class AppContainer(private val app: Application) {
             })
         val scheduler = Scheduler(scheduled, System::currentTimeMillis, wasSent = { id -> messages.hasOutgoing(id) },
             // nothing is written to someone who is blocked, also not what was set for later before
-            send = { m -> m.peerUserId !in chatPrefs.blockedNow() && sendOrRefuse { engine.sendText(m.peerUserId, m.body, id = m.id) } })
+            send = { m -> m.peerUserId !in chatPrefs.blockedNow() && sendOrRefuse { engine.sendText(m.peerUserId, m.body, id = m.id, mentions = mentionsIn(m.peerUserId, m.body)) } })
         engine.setBlocked(chatPrefs.blockedNow())
         engine.presence.setSharing(presenceSetting.on.value)
         val jobs = listOf(
@@ -335,7 +338,9 @@ class AppContainer(private val app: Application) {
                 val who = m.senderUserId ?: m.peerUserId
                 if (!isGroupChat(who) && contacts.get(who) == null) refreshMembers()
                 // a muted chat stays quiet, and so does an archived one: the message is there when its owner looks
-                if (m.kind == MsgKind.TEXT && !m.outgoing && openChat.value != m.peerUserId && chatPrefs.of(m.peerUserId).notifies(System.currentTimeMillis())) notifier.show(m.peerUserId)
+                // (being called by name gets through a muted one)
+                if (m.kind == MsgKind.TEXT && !m.outgoing && openChat.value != m.peerUserId &&
+                    chatPrefs.of(m.peerUserId).notifies(System.currentTimeMillis(), mentioned = m.mentions(selfId.orEmpty()))) notifier.show(m.peerUserId)
                 if (m.kind == MsgKind.CALL && !m.outgoing) {
                     val record = CallRecord.parse(m.body)
                     if (record?.outcome == CallOutcome.MISSED) calls.notifier.missed(m.peerUserId, record.video)
@@ -402,7 +407,15 @@ class AppContainer(private val app: Application) {
     }
 
     suspend fun sendText(peerUserId: String, body: String, replyTo: Quote? = null, preview: LinkPreview? = null) {
-        sendOrRefuse { runtime?.engine?.sendText(peerUserId, body, replyTo, preview = preview) }
+        sendOrRefuse { runtime?.engine?.sendText(peerUserId, body, replyTo, preview = preview, mentions = mentionsIn(peerUserId, body)) }
+    }
+
+    /** Whom the words of a message for [chatId] call by name ("@Anna", "@all"): people of that group, nobody in a chat of two. */
+    suspend fun mentionsIn(chatId: String, text: String): List<String> {
+        if (!text.contains('@')) return emptyList()
+        val group = groupIdOf(chatId)?.let { groups.group(it) } ?: return emptyList()
+        val names = contacts.byId().first()
+        return mentionedIn(text, mentionable(group, selfId.orEmpty(), app.getString(R.string.mention_all)) { names[it]?.displayName })
     }
 
     /** Sends a place, a contact card, a poll or an event. A live place is followed from then on ([liveShares]). */
@@ -547,6 +560,7 @@ class AppContainer(private val app: Application) {
     suspend fun removeGroupMember(groupId: String, userId: String) = runtime?.engine?.removeMember(groupId, userId)
     suspend fun setGroupAdmin(groupId: String, userId: String, admin: Boolean) = runtime?.engine?.setAdmin(groupId, userId, admin)
     suspend fun leaveGroup(groupId: String) = runtime?.engine?.leaveGroup(groupId)
+    suspend fun setGroupSettings(groupId: String, settings: app.familychat.protocol.GroupSettings) = runtime?.engine?.setGroupSettings(groupId, settings)
 
     /** This person's own id, or null while there is no account. */
     val selfId: String? get() = (session.value as? Session.Active)?.account?.userId
@@ -664,7 +678,7 @@ class AppContainer(private val app: Application) {
         val engine = runtime?.engine
         if (engine == null) { prepared.file.delete(); return }
         // Converting a video takes a while: this person may have been removed from the group meanwhile.
-        sendOrRefuse({ prepared.file.delete() }) { engine.sendAttachment(peerUserId, prepared.file, prepared.meta, caption, replyTo) }
+        sendOrRefuse({ prepared.file.delete() }) { engine.sendAttachment(peerUserId, prepared.file, prepared.meta, caption, replyTo, mentions = mentionsIn(peerUserId, caption)) }
     }
 
     /** Fetches a received file. Runs in the app's scope so it finishes even if the chat is closed meanwhile. */

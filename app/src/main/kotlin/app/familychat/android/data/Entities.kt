@@ -128,6 +128,10 @@ data class MessageEntity(
     val share: String? = null,
     /** What people answered to a poll or an event, as a JSON object (user id → answer); null for none. */
     val answers: String? = null,
+    /** Schema version 14. The people the words call by name, as a JSON list of user ids (or "all"); null for none. */
+    val mentions: String? = null,
+    /** Schema version 14. The group admin who took the message back; null: its writer, or it is not deleted. */
+    val deletedBy: String? = null,
 )
 
 /** A group as this phone knows it (mirrors core's `Group`; its members are in [GroupMemberEntity]). */
@@ -143,6 +147,8 @@ data class GroupEntity(
     val createdAt: Long,
     /** Schema version 4. */
     @ColumnInfo(defaultValue = "0") val selfSince: Long = 0,
+    /** Schema version 14. Who may do what, as JSON (protocol's `GroupSettings`); null: nothing was ever said (its admins decide). */
+    val settings: String? = null,
 )
 
 /** [position] keeps the members in the order the group lists them; [since] is the revision at which the person was added. */

@@ -54,7 +54,7 @@ abstract class AppDb : RoomDatabase() {
     companion object {
         const val DEFAULT_NAME = "familychat.db"
         /** The shape of the data this app version reads and writes. */
-        const val VERSION = 13
+        const val VERSION = 14
 
         /** Messages can carry a file. Only adds nullable columns, so every existing row stays as it is. */
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -168,6 +168,14 @@ abstract class AppDb : RoomDatabase() {
             }
         }
 
+        val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `messages` ADD COLUMN `mentions` TEXT")
+                db.execSQL("ALTER TABLE `messages` ADD COLUMN `deletedBy` TEXT")
+                db.execSQL("ALTER TABLE `chat_groups` ADD COLUMN `settings` TEXT")
+            }
+        }
+
         /**
          * Opens (creating if necessary) the encrypted database [name] in the app's database
          * directory. Keep one instance per process and file. The file itself is opened lazily on
@@ -182,7 +190,7 @@ abstract class AppDb : RoomDatabase() {
             val factory = SupportOpenHelperFactory(key.copyOf(), null, false)
             return Room.databaseBuilder(context.applicationContext, AppDb::class.java, name)
                 .openHelperFactory(factory)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
                 .build()
         }
 

@@ -2,6 +2,7 @@
 
 package app.familychat.android.ui.groups
 
+import androidx.compose.material.icons.filled.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -88,6 +89,8 @@ fun GroupInfoScreen(groupId: String, onBack: () -> Unit, onMedia: () -> Unit, on
     val g = group
     val member = g?.has(selfId) == true
     val admin = g?.isAdmin(selfId) == true
+    val mayEdit = g?.mayEdit(selfId) == true
+    var permissions by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf(false) }
     var pictureMenu by remember { mutableStateOf(false) }
     var confirmExit by remember { mutableStateOf(false) }
@@ -114,7 +117,7 @@ fun GroupInfoScreen(groupId: String, onBack: () -> Unit, onMedia: () -> Unit, on
 
     Scaffold(topBar = {
         BackTopBar(stringResource(R.string.group_info), onBack) {
-            if (admin) IconButton(onClick = { editing = true }) { Icon(Icons.Filled.Edit, stringResource(R.string.group_edit)) }
+            if (mayEdit) IconButton(onClick = { editing = true }) { Icon(Icons.Filled.Edit, stringResource(R.string.group_edit)) }
         }
     }) { pad ->
         if (g == null) return@Scaffold
@@ -126,7 +129,7 @@ fun GroupInfoScreen(groupId: String, onBack: () -> Unit, onMedia: () -> Unit, on
             item {
                 Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Box {
-                        GroupAvatar(g.id, g.photo, size = 112.dp, modifier = if (admin) Modifier.clip(CircleShape).clickable(
+                        GroupAvatar(g.id, g.photo, size = 112.dp, modifier = if (mayEdit) Modifier.clip(CircleShape).clickable(
                             onClickLabel = stringResource(R.string.group_change_picture)) { pictureMenu = true } else Modifier)
                         DropdownMenu(pictureMenu, { pictureMenu = false }) {
                             DropdownMenuItem({ Text(stringResource(R.string.group_change_picture)) },
@@ -147,16 +150,17 @@ fun GroupInfoScreen(groupId: String, onBack: () -> Unit, onMedia: () -> Unit, on
                         Text(stringResource(R.string.group_description), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.tertiary)
                         Text(g.description, style = MaterialTheme.typography.bodyLarge)
                     }
-                } else if (admin) {
+                } else if (mayEdit) {
                     Text(stringResource(R.string.group_add_description), Modifier.fillMaxWidth().clickable { editing = true }.padding(16.dp),
                         style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.tertiary)
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 ActionRow(Icons.Filled.PhotoLibrary, stringResource(R.string.view_media), onClick = onMedia)
+                if (admin) ActionRow(Icons.Filled.Settings, stringResource(R.string.group_permissions)) { permissions = true }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Text(stringResource(R.string.group_members_count, g.members.size), Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp),
                     style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (admin && g.members.size < MAX_GROUP_MEMBERS) ActionRow(Icons.Filled.PersonAdd, stringResource(R.string.group_add_members), onClick = onAddMembers)
+                if (g.mayAdd(selfId) && g.members.size < MAX_GROUP_MEMBERS) ActionRow(Icons.Filled.PersonAdd, stringResource(R.string.group_add_members), onClick = onAddMembers)
             }
             items(members, key = { it.userId }) { m ->
                 MemberRow(m, people[m.userId], nameOf(m.userId), isSelf = m.userId == selfId, canManage = admin,
@@ -200,6 +204,7 @@ fun GroupInfoScreen(groupId: String, onBack: () -> Unit, onMedia: () -> Unit, on
             confirmButton = { TextButton({ removing = null; change { c.removeGroupMember(groupId, id) } }) { Text(stringResource(R.string.remove)) } },
             dismissButton = { TextButton({ removing = null }) { Text(stringResource(R.string.cancel)) } })
     }
+    if (permissions && g != null && admin) GroupPermissionsDialog(g.settings, onChange = { rules -> change { c.setGroupSettings(groupId, rules) } }, onDismiss = { permissions = false })
     if (confirmExit) {
         AlertDialog(onDismissRequest = { confirmExit = false },
             text = { Text(stringResource(R.string.group_exit_confirm, g?.name.orEmpty())) },

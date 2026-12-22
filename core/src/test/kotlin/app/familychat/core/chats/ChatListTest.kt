@@ -65,6 +65,10 @@ class ChatListTest {
         assertTrue(ChatPrefs().notifies(1000))
         assertFalse(ChatPrefs(mutedUntil = 2000).notifies(1000))
         assertTrue(ChatPrefs(mutedUntil = 2000).notifies(2000))
+        // Being called by name gets through a muted chat, but not through an archived one.
+        assertTrue(ChatPrefs(mutedUntil = 2000).notifies(1000, mentioned = true))
+        assertFalse(ChatPrefs(archived = true).notifies(1000, mentioned = true))
+        assertFalse(ChatPrefs(mutedUntil = 2000, archived = true).notifies(1000, mentioned = true))
         assertFalse(ChatPrefs(archived = true).notifies(1000))
     }
 

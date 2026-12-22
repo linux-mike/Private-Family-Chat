@@ -275,10 +275,11 @@ class MessageEngine(
      * a later time); it has to be new.
      */
     suspend fun sendText(peerUserId: String, body: String, replyTo: Quote? = null, forwarded: Boolean = false,
-                         id: String = UUID.randomUUID().toString(), preview: LinkPreview? = null): ChatMessage {
+                         id: String = UUID.randomUUID().toString(), preview: LinkPreview? = null, mentions: List<String> = emptyList()): ChatMessage {
         require(body.isNotEmpty() && body.length <= MAX_BODY_CHARS) { "message must be 1 to $MAX_BODY_CHARS characters" }
         val msg = ChatMessage(id, peerUserId, true, body, clock(), null, MsgStatus.PENDING,
-            replyTo = replyTo?.sanitized(), forwarded = forwarded, preview = preview?.sanitized()).let { it.copy(preview = it.shownPreview()) }
+            replyTo = replyTo?.sanitized(), forwarded = forwarded, preview = preview?.sanitized(),
+            mentions = withContext(dispatcher) { meant(peerUserId, mentions) }).let { it.copy(preview = it.shownPreview()) }
         withContext(dispatcher) { queue(msg) }
         return msg
     }
@@ -424,13 +425,13 @@ class MessageEngine(
      * Like [sendText], the message is stored first and goes out now or later.
      */
     suspend fun sendAttachment(peerUserId: String, file: File, meta: OutgoingAttachment, caption: String = "",
-                               replyTo: Quote? = null, forwarded: Boolean = false): ChatMessage {
+                               replyTo: Quote? = null, forwarded: Boolean = false, mentions: List<String> = emptyList()): ChatMessage {
         require(caption.length <= MAX_BODY_CHARS) { "caption must be at most $MAX_BODY_CHARS characters" }
         val attachment = MessageAttachment(meta.kind, meta.mime, meta.fileName, file.length(), meta.width, meta.height, meta.durationMs,
             meta.preview, localPath = file.absolutePath, round = meta.round && meta.kind == AttachmentKind.VIDEO,
             waveform = meta.waveform?.takeIf { meta.kind == AttachmentKind.VOICE && app.familychat.core.media.Waveform.decode(it) != null })
         val msg = ChatMessage(UUID.randomUUID().toString(), peerUserId, true, caption, clock(), null, MsgStatus.PENDING, attachment = attachment,
-            replyTo = replyTo?.sanitized(), forwarded = forwarded)
+            replyTo = replyTo?.sanitized(), forwarded = forwarded, mentions = withContext(dispatcher) { meant(peerUserId, mentions) })
         withContext(dispatcher) { queue(msg) }
         return msg
     }
@@ -484,13 +485,17 @@ class MessageEngine(
         queueChange(chatId, messageId, Content.Change.EDIT, body, at)
     }
 
-    /** Takes one of this person's own messages back on every phone, while [deleteWindowMs] has not passed. */
+    /**
+     * Takes a message back on every phone, while [deleteWindowMs] has not passed: one of this person's own, or, as
+     * an admin of the group, anyone's (it then says who took it back).
+     */
     suspend fun deleteForEveryone(chatId: String, messageId: String) = withContext(dispatcher) {
-        val m = checkNotNull(store.message(chatId, true, messageId)) { "not a message of yours" }
+        val own = store.message(chatId, true, messageId)
+        val m = own ?: checkNotNull(store.message(chatId, false, messageId)?.takeIf { asAdmin(chatId) }) { "not a message of yours" }
         check(m.kind == MsgKind.TEXT && !m.deleted) { "nothing to delete" }
         val at = clock()
         check(at - m.sentAt <= deleteWindowMs) { "too late to delete for everyone" }
-        store.update(chatId, true, messageId) { it.asDeleted() }
+        store.update(chatId, m.outgoing, messageId) { it.asDeleted(by = self.userId.takeIf { own == null }) }
         _events.emit(EngineEvent.MessageChanged(chatId, messageId, m.attachment?.localPath))
         queueChange(chatId, messageId, Content.Change.DELETE, "", at)
     }
@@ -557,7 +562,16 @@ class MessageEngine(
         queue(ChatMessage(c.id, chatId, true, c.toJson(), at, null, MsgStatus.PENDING, MsgKind.CHANGE))
     }
 
-    private fun ChatMessage.asDeleted() = copy(body = "", attachment = null, replyTo = null, preview = null, pinnedUntil = null, reactions = emptyMap(), deleted = true, editedAt = null, starred = false, share = null, answers = emptyMap())
+    /** Whether this person is an admin of the group whose chat [chatId] is. */
+    private suspend fun asAdmin(chatId: String): Boolean = groupIdOf(chatId)?.let { groups.group(it) }?.isAdmin(self.userId) == true
+
+    /** The people a message in [chatId] may call by name: members of that group, or everybody. Nobody between two people. */
+    private suspend fun meant(chatId: String, raw: List<String>?): List<String> {
+        val group = groupIdOf(chatId)?.let { groups.group(it) } ?: return emptyList()
+        return app.familychat.protocol.cleanMentions(raw).filter { it == app.familychat.protocol.MENTION_ALL || group.has(it) }
+    }
+
+    private fun ChatMessage.asDeleted(by: String? = null) = copy(deletedBy = by, mentions = emptyList(), body = "", attachment = null, replyTo = null, preview = null, pinnedUntil = null, reactions = emptyMap(), deleted = true, editedAt = null, starred = false, share = null, answers = emptyMap())
 
     /** Fetches the file of a received message. Does nothing if it is already here or being fetched. */
     suspend fun download(peerUserId: String, messageId: String) = withContext(dispatcher) {
@@ -587,7 +601,8 @@ class MessageEngine(
         val me = self.userId
         val others = memberIds.distinct().filter { it != me }
         val group = Group(UUID.randomUUID().toString(), name, description, photo,
-            listOf(GroupMember(me, true, since = 1)) + others.map { GroupMember(it, since = 1) }, 1, me, clock(), selfSince = 1)
+            listOf(GroupMember(me, true, since = 1)) + others.map { GroupMember(it, since = 1) }, 1, me, clock(), selfSince = 1,
+            settings = app.familychat.protocol.GroupSettings.OPEN)
         publish(null, group, GroupAction.CREATED, others)
     }
 
@@ -611,17 +626,28 @@ class MessageEngine(
             g.copy(members = g.members.map { if (it.userId == userId) it.copy(admin = admin) else it })
         }
 
+    /** Who may do what in the group: an admin decides. */
+    suspend fun setGroupSettings(groupId: String, settings: app.familychat.protocol.GroupSettings): Group =
+        change(groupId, GroupAction.DESCRIPTION, kind = Content.GroupUpdate.RULES) { it.copy(settings = settings.sanitized()) }
+
     /** Leaves the group. The chat stays on this phone; nothing more arrives in it. */
     suspend fun leaveGroup(groupId: String): Group = change(groupId, GroupAction.LEFT) { g -> g.withoutMember(self.userId) }
 
-    private suspend fun change(groupId: String, action: GroupAction, subjects: List<String> = emptyList(), edit: (Group) -> Group): Group = withContext(dispatcher) {
+    private suspend fun change(groupId: String, action: GroupAction, subjects: List<String> = emptyList(), kind: String? = null, edit: (Group) -> Group): Group = withContext(dispatcher) {
         val me = self.userId
         val current = checkNotNull(groups.group(groupId)) { "no such group" }
         check(current.has(me)) { "you are not in this group" }
-        if (action != GroupAction.LEFT) check(current.isAdmin(me)) { "only an admin can change the group" }
+        val allowed = when {
+            action == GroupAction.LEFT || current.isAdmin(me) -> true
+            kind != null -> false
+            action == GroupAction.RENAMED || action == GroupAction.DESCRIPTION || action == GroupAction.PHOTO -> current.mayEdit(me)
+            action == GroupAction.ADDED -> current.mayAdd(me)
+            else -> false
+        }
+        check(allowed) { "only an admin can change this in the group" }
         // Leaving is not a change of the group's details: it does not count up the revision, on this phone or others.
         val next = if (action == GroupAction.LEFT) edit(current) else edit(current).copy(revision = current.revision + 1, lastEditor = me)
-        publish(current, next, action, subjects)
+        publish(current, next, action, subjects, kind)
     }
 
     /** A call of the group may be under way: whoever is no longer in the group is out of it. Never stops the change itself. */
@@ -630,7 +656,9 @@ class MessageEngine(
     }
 
     /** Stores the new state, writes the line for the chat, and sends both to everyone who was or now is a member. */
-    private suspend fun publish(before: Group?, wanted: Group, action: GroupAction, subjects: List<String>): Group {
+    private suspend fun publish(before: Group?, wanted: Group, action: GroupAction, subjects: List<String>, kind: String? = null,
+                                /** Set when this repeats a member's change ([Content.GroupUpdate.CONFIRMED]): no line of its own in the chat. */
+                                origin: String? = null, by: String? = null): Group {
         val me = self.userId
         if (action == GroupAction.LEFT && wanted.members.isEmpty()) {
             // The last person leaves: there is nobody to tell. The line in the chat is all that is written.
@@ -644,11 +672,13 @@ class MessageEngine(
         val update = requireNotNull(Content.GroupUpdate(UUID.randomUUID().toString(), wanted.id, wanted.revision, wanted.name, wanted.description,
             wanted.photo, wanted.members.map { GroupMemberWire(it.userId, it.admin, it.since) }, action, subjects, clock(),
             memberSince = if (action == GroupAction.LEFT) (before?.members?.firstOrNull { it.userId == me }?.since ?: wanted.selfSince) else 0,
+            settings = wanted.settings, kind = kind, origin = origin, by = by,
         ).sanitized()) { "a group needs a name and 1 to $MAX_GROUP_MEMBERS members" }
         require(action == GroupAction.LEFT || update.members.any { it.admin }) { "a group needs an admin" }
         val next = wanted.copy(name = update.name, description = update.description, photo = update.photo)
         groups.save(next)
-        val note = ChatMessage(update.id, next.chatId, true, update.toJson(), update.sentAt, null, MsgStatus.PENDING, MsgKind.GROUP_NOTE)
+        // (What repeats a member's change travels like a change to a message: it is nothing to read in the chat.)
+        val note = ChatMessage(update.id, next.chatId, true, update.toJson(), update.sentAt, null, MsgStatus.PENDING, if (origin != null) MsgKind.CHANGE else MsgKind.GROUP_NOTE)
         store.insert(note)
         val old = before?.members.orEmpty().map { it.userId }
         val now = next.members.map { it.userId }
@@ -749,6 +779,8 @@ class MessageEngine(
         val recipients = if (groupId == null) null else {
             val g = checkNotNull(groups.group(groupId)) { "no such group" }
             check(g.has(self.userId)) { "you are not in this group" }
+            // Reactions, votes and the like stay open to everybody: only writing is the admins'.
+            if (msg.kind == MsgKind.TEXT) check(g.maySend(self.userId)) { "only admins can write in this group" }
             g.members.map { it.userId } - self.userId
         }
         store.insert(msg)
@@ -838,7 +870,8 @@ class MessageEngine(
     /** What goes over the wire for a stored outgoing message. */
     private fun contentOf(msg: ChatMessage): Content =
         if (msg.kind == MsgKind.GROUP_NOTE || msg.kind == MsgKind.CHANGE) contentFromJson(msg.body)
-        else Content.Text(msg.id, msg.body, msg.sentAt, msg.attachment?.toWire(), groupIdOf(msg.peerUserId), msg.replyTo, msg.forwarded, msg.preview, msg.share)
+        else Content.Text(msg.id, msg.body, msg.sentAt, msg.attachment?.toWire(), groupIdOf(msg.peerUserId), msg.replyTo, msg.forwarded, msg.preview, msg.share,
+            mentions = msg.mentions.takeIf { it.isNotEmpty() })
 
     /** Sends one copy to [toUserId]: the peer, or one member of the group. */
     private suspend fun transmitNow(msg: ChatMessage, clientMsgId: String, toUserId: String) = sendLock.withLock {
@@ -1258,6 +1291,8 @@ class MessageEngine(
             sayNotAMember(senderId, group)
             return
         }
+        // Only the admins write here, and this is not one of them: taken note of, and not shown.
+        if (group != null && !group.maySend(senderId)) { store.enqueueReceipt(senderId, ReceiptKind.DELIVERED, listOf(c.id)); return }
         onText(chatId, senderId, c, serverTimestamp, announce = group != null)
     }
 
@@ -1271,11 +1306,16 @@ class MessageEngine(
         val announced = u.members.map { GroupMember(it.userId, it.admin, it.since) }
         val mine = announced.firstOrNull { it.userId == me }   // this person as the change lists them, if it does
         val fromAnnouncedAdmin = announced.any { it.userId == senderId && it.admin }
+        // Whoever brings this person into a group: one of its admins, or a member where the group lets members add.
+        // (A group this phone does not know cannot be checked further: it is as its bringer says.)
+        val mayBring = fromAnnouncedAdmin || (u.action == GroupAction.ADDED && u.kind == null && announced.any { it.userId == senderId } &&
+            u.settings?.let { it.add == app.familychat.protocol.GroupSettings.ALL && !it.approve } == true)
+        val rules = u.settings ?: app.familychat.protocol.GroupSettings()
         val next = when {
             current == null ->
-                // News of a group: believed only from one of its admins, and only if this person is in it.
-                if (u.action == GroupAction.LEFT || !fromAnnouncedAdmin || mine == null) null
-                else Group(u.groupId, u.name, u.description, u.photo, announced, u.revision, senderId, u.sentAt, selfSince = mine.since)
+                // News of a group: believed only from someone who may add to it, and only if this person is in it.
+                if (u.action == GroupAction.LEFT || !mayBring || mine == null) null
+                else Group(u.groupId, u.name, u.description, u.photo, announced, u.revision, senderId, u.sentAt, selfSince = mine.since, settings = rules)
             u.action == GroupAction.LEFT ->
                 // Anyone may leave, and leaving removes that person and nothing else, whatever the message claims.
                 // It does not count as a change of the group's details: an admin's change that crossed with it
@@ -1287,18 +1327,24 @@ class MessageEngine(
                 // This person left or was removed. Only being added again brings them back — not a change that
                 // merely still lists them because its sender had not heard of the leaving; that sender is told.
                 // A repeat of the "added" from an earlier time in the group does not count either.
-                if (u.action == GroupAction.ADDED && me in u.subjects && fromAnnouncedAdmin && mine != null && mine.since > current.selfSince)
-                    current.copy(name = u.name, description = u.description, photo = u.photo, members = announced, revision = u.revision, lastEditor = senderId, selfSince = mine.since)
+                if (u.action == GroupAction.ADDED && me in u.subjects && mayBring && mine != null && mine.since > current.selfSince)
+                    current.copy(name = u.name, description = u.description, photo = u.photo, members = announced, revision = u.revision, lastEditor = senderId, selfSince = mine.since,
+                        settings = rules)
                 else { if (mine != null) sayNotInGroup(senderId, current); null }
+            !current.isAdmin(senderId) ->
+                // A member: what the group lets members do, and of the change only what it names.
+                if (u.revision == current.revision && senderId <= current.lastEditor) null
+                else current.afterMemberChange(senderId, u.action, u.kind, u.name, u.description, u.photo, announced, u.subjects, u.revision)
             else ->
-                if (!current.isAdmin(senderId) || announced.none { it.admin }) null
+                if (announced.none { it.admin }) null
                 // "You are not in this group", from an admin, with the group as it stands: also believed when this
                 // phone holds another change of the same revision (the one that put this person in, and lost).
                 else if (mine == null && u.revision >= current.revision)
-                    current.copy(name = u.name, description = u.description, photo = u.photo, members = announced, revision = u.revision, lastEditor = senderId)
+                    current.copy(name = u.name, description = u.description, photo = u.photo, members = announced, revision = u.revision, lastEditor = senderId,
+                        settings = u.settings ?: current.settings)
                 else if (u.revision < current.revision || (u.revision == current.revision && senderId <= current.lastEditor)) null
                 else current.copy(name = u.name, description = u.description, photo = u.photo, members = announced, revision = u.revision, lastEditor = senderId,
-                    selfSince = mine?.since ?: current.selfSince)
+                    selfSince = mine?.since ?: current.selfSince, settings = u.settings ?: current.settings)
         }
         // Confirm receipt either way: a repeat of a change already applied lands here too.
         store.enqueueReceipt(senderId, ReceiptKind.DELIVERED, listOf(u.id))
@@ -1307,11 +1353,19 @@ class MessageEngine(
         if (current == null) store.dropIncomingNotFrom(next.chatId, next.members.map { it.userId }.toSet())   // early messages from non-members
         else for (gone in current.members.map { it.userId } - next.members.map { it.userId }.toSet()) stopWaitingFor(next.chatId, gone)
         val shown = if (u.action == GroupAction.LEFT) u.copy(subjects = emptyList(), photo = null) else u.copy(photo = null)
-        val note = ChatMessage(u.id, next.chatId, false, shown.toJson(), u.sentAt, serverTimestamp, MsgStatus.RECEIVED_READ, MsgKind.GROUP_NOTE, senderUserId = senderId)
-        if (store.insert(note)) _events.emit(EngineEvent.MessageReceived(note))
+        // An admin's phone repeating a member's change: the line is the member's, and it is written once, whichever
+        // of the two messages gets here first. (Believed of an admin only: that is who sends these.)
+        val repeats = u.kind == Content.GroupUpdate.CONFIRMED && u.origin != null && u.by != null && fromAnnouncedAdmin
+        val note = if (repeats) ChatMessage(u.origin!!, next.chatId, false, shown.toJson(), u.sentAt, serverTimestamp, MsgStatus.RECEIVED_READ, MsgKind.GROUP_NOTE, senderUserId = u.by)
+            else ChatMessage(u.id, next.chatId, false, shown.toJson(), u.sentAt, serverTimestamp, MsgStatus.RECEIVED_READ, MsgKind.GROUP_NOTE, senderUserId = senderId)
+        if (note.senderUserId != me && store.insert(note)) _events.emit(EngineEvent.MessageReceived(note))
         _events.emit(EngineEvent.GroupChanged(next.id))
         callsOnGroupChanged(next.id)
         showEarly(next)
+        // A member changed the group and this is an admin's phone: say it again as the admin. Phones that believe
+        // only admins follow that, and all phones end at the same place when two members' changes crossed.
+        if (current != null && current.has(me) && current.isAdmin(me) && next.isAdmin(me) && !current.isAdmin(senderId) && u.action != GroupAction.LEFT)
+            publish(next, next.copy(revision = next.revision + 1, lastEditor = me), u.action, u.subjects, Content.GroupUpdate.CONFIRMED, origin = u.id, by = senderId)
     }
 
     /** [chatId] is the sender for a one-to-one message, or the group's chat. */
@@ -1336,6 +1390,7 @@ class MessageEngine(
         val msg = ChatMessage(c.id, chatId, false, shown?.let { shareWords(it) } ?: c.body, c.sentAt, serverTimestamp,
             if (kind == MsgKind.TEXT) MsgStatus.RECEIVED else MsgStatus.RECEIVED_READ, kind, attachment,
             senderUserId = peerId.takeIf { chatId != peerId },
+            mentions = if (kind == MsgKind.TEXT) meant(chatId, c.mentions) else emptyList(),
             replyTo = c.replyTo?.sanitized()?.takeIf { kind == MsgKind.TEXT }?.let { checkedQuote(chatId, peerId, it) }, forwarded = c.forwarded,
             preview = c.preview?.sanitized()?.takeIf { kind == MsgKind.TEXT && share == null },
             share = shown).let { it.copy(preview = it.shownPreview()) }   // only for an address that is in the words
@@ -1411,9 +1466,11 @@ class MessageEngine(
                 store.update(chatId, m.outgoing, m.id) { it.copy(body = c.value, editedAt = c.sentAt) }
             }
             Content.Change.DELETE -> {
-                if (!byWriter || c.sentAt - m.sentAt > deleteWindowMs + CLOCK_SLACK_MS || arrivedAfter > deleteWindowMs + lateArrivalMs) return
+                // Its writer, or an admin of the group it stands in (then it says who).
+                val byAdmin = !byWriter && groupId != null && groups.group(groupId)?.isAdmin(senderId) == true
+                if (!(byWriter || byAdmin) || c.sentAt - m.sentAt > deleteWindowMs + CLOCK_SLACK_MS || arrivedAfter > deleteWindowMs + lateArrivalMs) return
                 dropped = m.attachment?.localPath
-                store.update(chatId, m.outgoing, m.id) { it.asDeleted() }
+                store.update(chatId, m.outgoing, m.id) { it.asDeleted(by = senderId.takeIf { byAdmin }) }
             }
             Content.Change.PIN -> {
                 // The time was written by the sender's phone. One from the future would outrank every later decision.

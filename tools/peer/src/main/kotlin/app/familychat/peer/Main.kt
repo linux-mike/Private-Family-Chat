@@ -39,12 +39,14 @@ data class SavedMember(val userId: String, val admin: Boolean = false, val since
 
 @Serializable
 data class SavedGroup(val id: String, val name: String, val description: String = "", val photo: String? = null, val members: List<SavedMember>,
-                      val revision: Long, val lastEditor: String, val createdAt: Long, val selfSince: Long = 0) {
+                      val revision: Long, val lastEditor: String, val createdAt: Long, val selfSince: Long = 0,
+                      /** The rules of the group. None in a file from before them: admins decide, as it was. */
+                      val settings: app.familychat.protocol.GroupSettings? = null) {
     fun toGroup() = app.familychat.core.msg.Group(id, name, description, photo, members.map { app.familychat.core.msg.GroupMember(it.userId, it.admin, it.since) },
-        revision, lastEditor, createdAt, selfSince)
+        revision, lastEditor, createdAt, selfSince, settings = settings?.sanitized() ?: app.familychat.protocol.GroupSettings())
 }
 
-private fun app.familychat.core.msg.Group.saved() = SavedGroup(id, name, description, photo, members.map { SavedMember(it.userId, it.admin, it.since) }, revision, lastEditor, createdAt, selfSince)
+private fun app.familychat.core.msg.Group.saved() = SavedGroup(id, name, description, photo, members.map { SavedMember(it.userId, it.admin, it.since) }, revision, lastEditor, createdAt, selfSince, settings)
 
 private fun save(file: File, state: PeerState) {
     val tmp = File(file.parentFile ?: File("."), file.name + ".tmp")
@@ -134,9 +136,16 @@ private suspend fun run(stateFile: File, echo: Boolean) {
                                 engine.setTyping(m.peerUserId, true)
                                 delay(1200)
                                 engine.setTyping(m.peerUserId, false)
-                                when {
-                                    att != null -> engine.forwardAttachment(m.peerUserId, att, if (m.body.isEmpty()) "" else "Echo: ${m.body}")
-                                    else -> engine.sendText(m.peerUserId, "Echo: ${m.body}")
+                                // where it may not write (a group whose admins alone do, a person who blocked it) it stays silent
+                                try {
+                                    when {
+                                        att != null -> engine.forwardAttachment(m.peerUserId, att, if (m.body.isEmpty()) "" else "Echo: ${m.body}")
+                                        else -> engine.sendText(m.peerUserId, "Echo: ${m.body}")
+                                    }
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    println("  (no answer: ${e.message})")
                                 }
                             }
                         }

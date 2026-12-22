@@ -28,6 +28,16 @@ class GroupStoreTest {
 
     @After fun tearDown() { db.close(); t.delete() }
 
+    @Test fun aGroupKeepsItsRulesAndOneWithoutAnyHasThoseOfBefore() = runBlocking {
+        groups.save(family)
+        assertEquals(app.familychat.protocol.GroupSettings(), groups.group("gid-1")!!.settings)   // its admins decide, as before there were rules
+        val rules = app.familychat.protocol.GroupSettings(edit = "all", send = "admins", add = "all", approve = true, link = "abcdefghijklmnop1234")
+        groups.save(family.copy(settings = rules))
+        assertEquals(rules, groups.group("gid-1")!!.settings)
+        assertEquals(rules, groups.groupFlow("gid-1").first()!!.settings)
+        assertEquals(rules, groups.groupsFlow().first().single().settings)
+    }
+
     @Test fun aGroupIsKeptWithItsMembersInOrder() = runBlocking {
         assertNull(groups.group("gid-1"))
         groups.save(family)

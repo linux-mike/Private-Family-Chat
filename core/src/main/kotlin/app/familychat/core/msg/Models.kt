@@ -129,7 +129,14 @@ data class ChatMessage(
      * joined by commas ([app.familychat.protocol.Content.Change.vote]), or whether they come to the event.
      */
     val answers: Map<String, String> = emptyMap(),
+    /** In a group: the people the words call by name, by user id, or [app.familychat.protocol.MENTION_ALL]. */
+    val mentions: List<String> = emptyList(),
+    /** With [deleted]: the group admin who took it back. Null: its writer did. */
+    val deletedBy: String? = null,
 )
+
+/** Whether this message calls [userId] by name (or everybody). */
+fun ChatMessage.mentions(userId: String): Boolean = userId in mentions || app.familychat.protocol.MENTION_ALL in mentions
 
 /** What [ChatMessage.answers] holds for someone who has listened to a voice message or watched a video note. */
 const val PLAYED_MARK = "played"
@@ -201,10 +208,49 @@ data class Group(
     val createdAt: Long,
     /** [GroupMember.since] of this phone's own latest membership, kept after leaving or being removed. */
     val selfSince: Long = 0,
+    /** Who may do what. */
+    val settings: app.familychat.protocol.GroupSettings = app.familychat.protocol.GroupSettings(),
 ) {
     val chatId: String get() = app.familychat.protocol.groupChatId(id)
     fun has(userId: String): Boolean = members.any { it.userId == userId }
     fun isAdmin(userId: String): Boolean = members.any { it.userId == userId && it.admin }
+    private fun may(userId: String, who: String) = isAdmin(userId) || (who == app.familychat.protocol.GroupSettings.ALL && has(userId))
+    /** Name, description, picture. */
+    fun mayEdit(userId: String): Boolean = may(userId, settings.edit)
+    fun maySend(userId: String): Boolean = may(userId, settings.send)
+    /** Adding people directly. Where newcomers wait for an admin's yes, only admins add. */
+    fun mayAdd(userId: String): Boolean = isAdmin(userId) || (!settings.approve && may(userId, settings.add))
+}
+
+/** The groups both [a] and [b] are in, by name. */
+fun groupsInCommon(groups: List<Group>, a: String, b: String): List<Group> =
+    if (a == b) emptyList() else groups.filter { it.has(a) && it.has(b) }.sortedBy { it.name.lowercase() }
+
+/** How far ahead of what a phone knows a member's change may claim to be. Honest ones are one step ahead, or a few when messages cross. */
+const val MAX_REVISION_JUMP = 1000L
+
+/**
+ * This group after a change by [senderId], a member who is not an admin — or null if it is not one a member may
+ * make here. Only what the change names is taken from it: the name, the description or the picture, or the people
+ * in [subjects] as plain members from this change on. Who else is in the group, as what and since when, and its
+ * rules, stay as this phone has them, whatever the change lists ([announced]).
+ */
+fun Group.afterMemberChange(senderId: String, action: app.familychat.protocol.GroupAction, kind: String?, name: String, description: String, photo: String?,
+                            announced: List<GroupMember>, subjects: List<String>, revision: Long): Group? {
+    if (!has(senderId) || isAdmin(senderId) || kind != null) return null
+    if (revision < this.revision || revision - this.revision > MAX_REVISION_JUMP) return null
+    val changed = when (action) {
+        app.familychat.protocol.GroupAction.RENAMED -> if (mayEdit(senderId)) copy(name = name) else null
+        app.familychat.protocol.GroupAction.DESCRIPTION -> if (mayEdit(senderId)) copy(description = description) else null
+        app.familychat.protocol.GroupAction.PHOTO -> if (mayEdit(senderId)) copy(photo = photo) else null
+        app.familychat.protocol.GroupAction.ADDED -> {
+            val fresh = announced.map { it.userId }.filter { it in subjects && !has(it) }.distinct()
+            if (!mayAdd(senderId) || fresh.isEmpty() || members.size + fresh.size > app.familychat.protocol.MAX_GROUP_MEMBERS) null
+            else copy(members = members + fresh.map { GroupMember(it, admin = false, since = revision) })
+        }
+        else -> null
+    }
+    return changed?.copy(revision = revision, lastEditor = senderId)
 }
 
 /** How far one outgoing group message has got with one member. FAILED: that person is no longer on the server. */

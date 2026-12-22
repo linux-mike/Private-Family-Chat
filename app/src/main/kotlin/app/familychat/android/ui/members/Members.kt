@@ -94,6 +94,14 @@ fun MembersScreen(onBack: () -> Unit, onPick: (String) -> Unit, onNewGroup: () -
 }
 
 /** What one can do with a person from their page. Someone who was removed can be neither written to nor passed on. */
+/** The groups this phone's owner and the person are both in ([groups]: chat id and name); a tap opens one. Nothing where there are none. */
+@Composable
+fun GroupsInCommon(groups: List<Pair<String, String>>, onOpen: (String) -> Unit) {
+    if (groups.isEmpty()) return
+    Text(stringResource(R.string.groups_in_common), style = MaterialTheme.typography.titleMedium)
+    for ((chatId, name) in groups) TextButton(onClick = { onOpen(chatId) }) { Text(name) }
+}
+
 @Composable
 fun ContactButtons(removed: Boolean, onMessage: () -> Unit, onMedia: () -> Unit, onShare: () -> Unit) {
     if (!removed) Button(onClick = onMessage) { Text(stringResource(R.string.write_message)) }
@@ -102,13 +110,14 @@ fun ContactButtons(removed: Boolean, onMessage: () -> Unit, onMedia: () -> Unit,
 }
 
 @Composable
-fun ContactScreen(peerUserId: String, isAdmin: Boolean, onBack: () -> Unit, onMessage: () -> Unit, onMedia: () -> Unit) {
+fun ContactScreen(peerUserId: String, isAdmin: Boolean, onBack: () -> Unit, onMessage: () -> Unit, onMedia: () -> Unit, onGroup: (String) -> Unit = {}) {
     val c = container()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val contact by c.contacts.contact(peerUserId).collectAsStateWithLifecycle(initialValue = null)
     val name = contact?.displayName ?: stringResource(R.string.unknown_name)
     val code by produceState<SecurityCode?>(null, peerUserId) { value = c.securityCode(peerUserId) }
+    val allGroups by remember { c.groups.groupsFlow() }.collectAsStateWithLifecycle(initialValue = emptyList())
     var confirmRemove by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val blockedIds by c.blockedIds.collectAsStateWithLifecycle()
@@ -129,6 +138,7 @@ fun ContactScreen(peerUserId: String, isAdmin: Boolean, onBack: () -> Unit, onMe
             contact?.about?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center) }
             if (contact?.removed == true) Text(stringResource(R.string.contact_removed_notice, name), color = MaterialTheme.colorScheme.onSurfaceVariant)
             ContactButtons(removed = contact?.removed == true, onMessage = onMessage, onMedia = onMedia, onShare = { sharing = true })
+            GroupsInCommon(app.familychat.core.msg.groupsInCommon(allGroups, c.selfId.orEmpty(), peerUserId).map { it.chatId to it.name }, onGroup)
             Spacer(Modifier.height(8.dp))
             Text(stringResource(R.string.security_code), style = MaterialTheme.typography.titleMedium)
             val sc = code

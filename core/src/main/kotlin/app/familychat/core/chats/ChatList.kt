@@ -26,7 +26,8 @@ fun muteUntil(choice: Mute, now: Long): Long = choice.millis?.let { now + it } ?
 
 fun ChatPrefs.muted(now: Long): Boolean = mutedUntil != null && mutedUntil > now
 /** Whether a message in this chat makes the phone ring or show a notification. */
-fun ChatPrefs.notifies(now: Long): Boolean = !archived && !muted(now)
+/** [mentioned]: the message calls this phone's owner by name — that gets through a muted chat (not an archived one). */
+fun ChatPrefs.notifies(now: Long, mentioned: Boolean = false): Boolean = !archived && (mentioned || !muted(now))
 /** Pinned to the top. An archived chat is not: it is not in the list at all. */
 val ChatPrefs.pinned: Boolean get() = pinnedAt != null && !archived
 

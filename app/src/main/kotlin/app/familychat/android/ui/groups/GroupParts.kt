@@ -84,6 +84,7 @@ fun groupNoteText(context: Context, note: ChatMessage, selfId: String, nameOf: (
     val aboutMe = selfId in u.subjects
     val others = u.subjects.filter { it != selfId }.joinToString(", ") { nameOf(it) }
     fun s(id: Int, vararg args: Any) = context.getString(id, *args)
+    if (u.kind == Content.GroupUpdate.RULES) return if (byMe) s(R.string.note_rules_you) else s(R.string.note_rules, actor)
     return when (u.action) {
         GroupAction.CREATED -> if (byMe) s(R.string.note_created_you, u.name) else s(R.string.note_created, actor, u.name)
         GroupAction.RENAMED -> if (byMe) s(R.string.note_renamed_you, u.name) else s(R.string.note_renamed, actor, u.name)

@@ -8,7 +8,8 @@ A private messenger for family and friends: an Android app plus a small server t
 - **No Google services, no analytics, no advertising, no AI.**
 - Everything runs on your own machine, in three Docker containers.
 
-What works today (version 0.9.5): one-to-one chats and groups, delivered/read ticks, typing indicator, replies,
+What works today (version 0.10.0): one-to-one chats and groups (with permissions, @mentions and admins who can
+delete any message), delivered/read ticks, typing indicator, replies,
 reactions, editing and deleting, starred and pinned messages, photos (with an editor) and videos, files up to
 2 GB, voice messages (with the shape of their sound, speed, a "listened to" mark, and playing on when the chat is
 left), round video notes, location and live location on OpenStreetMap, polls, events, contact cards, voice and

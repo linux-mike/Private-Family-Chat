@@ -213,9 +213,11 @@ internal fun ChatMessage.toEntity(): MessageEntity =
         starred = starred, reactions = reactions.takeIf { it.isNotEmpty() }?.let { WireJson.encodeToString(REACTIONS, it) },
         preview = preview?.let { WireJson.encodeToString(LinkPreview.serializer(), it) }, pinnedUntil = pinnedUntil, pinnedAt = pinnedAt,
         share = share?.let { WireJson.encodeToString(Share.serializer(), it) },
-        answers = answers.takeIf { it.isNotEmpty() }?.let { WireJson.encodeToString(REACTIONS, it) }).with(attachment)
+        answers = answers.takeIf { it.isNotEmpty() }?.let { WireJson.encodeToString(REACTIONS, it) },
+        mentions = mentions.takeIf { it.isNotEmpty() }?.let { WireJson.encodeToString(NAMES, it) }, deletedBy = deletedBy).with(attachment)
 
 private val REACTIONS = MapSerializer(String.serializer(), String.serializer())
+private val NAMES = ListSerializer(String.serializer())
 
 /** A copy with the attachment columns set from [a] (all null for no attachment). */
 internal fun MessageEntity.with(a: MessageAttachment?): MessageEntity = copy(
@@ -245,7 +247,8 @@ internal fun MessageEntity.toChatMessage() =
         preview = preview?.let { runCatching { WireJson.decodeFromString(LinkPreview.serializer(), it) }.getOrNull() },
         pinnedUntil = pinnedUntil, pinnedAt = pinnedAt,
         share = share?.let { runCatching { WireJson.decodeFromString(Share.serializer(), it) }.getOrNull() },
-        answers = answers?.let { runCatching { WireJson.decodeFromString(REACTIONS, it) }.getOrNull() } ?: emptyMap())
+        answers = answers?.let { runCatching { WireJson.decodeFromString(REACTIONS, it) }.getOrNull() } ?: emptyMap(),
+        mentions = mentions?.let { runCatching { WireJson.decodeFromString(NAMES, it) }.getOrNull() } ?: emptyList(), deletedBy = deletedBy)
 
 /** When one's own message was delivered and read. In a group: [members], one entry for everyone it went to. */
 data class MessageInfo(val deliveredAt: Long?, val readAt: Long?, val members: List<MemberReceipt>)

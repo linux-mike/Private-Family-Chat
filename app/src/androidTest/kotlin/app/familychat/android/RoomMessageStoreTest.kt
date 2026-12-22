@@ -76,6 +76,17 @@ class RoomMessageStoreTest {
     }
 
     @Test
+    fun aMessageKeepsWhoItCallsByNameAndWhichAdminTookItBack() = runBlocking {
+        val calling = msg("m1").copy(mentions = listOf("me-id", "all"))
+        val taken = msg("m2").copy(body = "", deleted = true, deletedBy = "admin-id")
+        store.insert(calling); store.insert(taken); store.insert(msg("m3"))
+        val back = store.messages("bob-id").first()
+        assertEquals(listOf(calling, taken, msg("m3")), back)
+        assertEquals(listOf("me-id", "all"), back[0].mentions); assertEquals("admin-id", back[1].deletedBy)
+        assertEquals(emptyList(), back[2].mentions); assertNull(back[2].deletedBy)
+    }
+
+    @Test
     fun outgoingStatusNeverMovesBackwards() = runBlocking {
         store.insert(msg("m1", outgoing = true))
         assertTrue(store.setOutgoingStatus("m1", MsgStatus.SENT))

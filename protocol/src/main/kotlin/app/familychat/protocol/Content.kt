@@ -115,6 +115,41 @@ const val MAX_PREVIEW_URL = 2000
 /** [since]: the group revision at which this person was (last) added. A leave only counts for that membership. */
 @Serializable data class GroupMemberWire(val userId: String, val admin: Boolean = false, val since: Long = 0)
 
+/**
+ * Who may do what in a group, since 0.10.0. Words, not fixed lists, so that a later version can add to them. What an
+ * app does not know it reads as the stricter choice for [edit] and [add], and as the usual one for [send].
+ * The values a group has when nothing was ever said are those of a group made by an older app: its admins decide.
+ */
+@Serializable data class GroupSettings(
+    /** Who may change name, description and picture. */
+    val edit: String = ADMINS,
+    /** Who may write in the group. */
+    val send: String = ALL,
+    /** Who may add people. */
+    val add: String = ADMINS,
+    /** Someone who comes by the invitation link waits for an admin's yes. */
+    val approve: Boolean = false,
+    /** The secret of the invitation link; none: there is no link. */
+    val link: String? = null,
+) {
+    fun sanitized(): GroupSettings = GroupSettings(if (edit == ALL) ALL else ADMINS, if (send == ADMINS) ADMINS else ALL, if (add == ALL) ALL else ADMINS,
+        approve, link?.takeIf { LINK.matches(it) })
+
+    companion object {
+        const val ALL = "all"
+        const val ADMINS = "admins"
+        /** How a new group starts: everybody may do everything but manage people. */
+        val OPEN = GroupSettings(ALL, ALL, ALL)
+        private val LINK = Regex("[A-Za-z0-9_-]{16,64}")
+    }
+}
+
+/** In [Content.Text.mentions]: everybody in the group is meant. */
+const val MENTION_ALL = "all"
+private val MENTION_ID = Regex("[0-9a-fA-F-]{36}")
+/** Mentions as written by a sender, as far as they can be meant at all. */
+fun cleanMentions(raw: List<String>?): List<String> = raw.orEmpty().asSequence().filter { it == MENTION_ALL || MENTION_ID.matches(it) }.distinct().take(MAX_GROUP_MEMBERS).toList()
+
 @Serializable enum class GroupAction { CREATED, RENAMED, DESCRIPTION, PHOTO, ADDED, REMOVED, LEFT, PROMOTED, DEMOTED }
 
 /** OFFER starts a call, RINGING says the other phone rings, MEDIA that the sender's camera went on or off. */
@@ -150,7 +185,14 @@ sealed interface Content {
                     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
                     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
                     @Serializable(with = ReadableShare::class)
-                    val share: Share? = null) : Content
+                    val share: Share? = null,
+                    /**
+                     * Since 0.10.0, in a group: the people the words call by name ("@Anna"), by user id, or
+                     * [MENTION_ALL]. Older apps do not know it and show the words alone.
+                     */
+                    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+                    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+                    val mentions: List<String>? = null) : Content
 
     /**
      * Something happens to a message that was sent before: someone reacts to it ([value] is the emoji, empty takes
@@ -248,6 +290,30 @@ sealed interface Content {
         val sentAt: Long,
         /** With LEFT: the [GroupMemberWire.since] of the membership the sender is leaving, as the sender knows it. */
         val memberSince: Long = 0,
+        /**
+         * Since 0.10.0: the rules of the group. An older app sends none: they then stay as they are. Only an admin's
+         * change can alter them.
+         */
+        @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+        @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+        val settings: GroupSettings? = null,
+        /**
+         * Since 0.10.0: what the change was, where [action] has no word for it ([RULES], …). [action] then holds the
+         * nearest thing an older app knows, because a value it does not know would make the whole message unreadable.
+         */
+        @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+        @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+        val kind: String? = null,
+        /**
+         * With [CONFIRMED]: the change of a member that an admin's phone hereby repeats as its own — its id and who
+         * made it. The line in the chat is that member's, written once whichever of the two messages arrives first.
+         */
+        @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+        @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+        val origin: String? = null,
+        @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+        @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+        val by: String? = null,
     ) : Content {
         /** A copy that is safe to store and show, or null if this cannot be a group update at all. */
         fun sanitized(): GroupUpdate? {
@@ -263,10 +329,24 @@ sealed interface Content {
                 members = members.distinctBy { it.userId }.map { if (it.since < 0) it.copy(since = 0) else it },
                 memberSince = memberSince.coerceAtLeast(0),
                 subjects = subjects.filter { ID.matches(it) }.distinct(),
+                settings = settings?.sanitized(),
+                kind = kind?.takeIf { it.length <= 16 },
+                origin = origin?.takeIf { it.isNotEmpty() && it.length <= 64 },
+                by = by?.takeIf { ID.matches(it) },
             )
         }
 
-        private companion object { val ID = Regex("[0-9a-fA-F-]{36}") }
+        companion object {
+            private val ID = Regex("[0-9a-fA-F-]{36}")
+            /** [kind]: an admin changed who may do what. */
+            const val RULES = "rules"
+            /**
+             * An admin's phone repeats what a member changed, as the group now stands. Phones that only believe
+             * admins (an app from before the rules, or one that missed them) follow it, and phones that heard two
+             * members' changes in a different order end up the same.
+             */
+            const val CONFIRMED = "confirmed"
+        }
     }
 
     @Serializable @SerialName("receipt")

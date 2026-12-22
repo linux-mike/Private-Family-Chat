@@ -1,5 +1,7 @@
 package app.familychat.android.data
 
+import app.familychat.protocol.GroupSettings
+import app.familychat.protocol.WireJson
 import app.familychat.core.msg.Group
 import app.familychat.core.msg.GroupMember
 import app.familychat.core.msg.GroupStore
@@ -13,7 +15,8 @@ class RoomGroupStore(db: AppDb) : GroupStore {
     override suspend fun group(id: String): Group? = dao.group(id)?.toGroup(dao.members(id))
     override suspend fun groups(): List<Group> = dao.groups().map { it.toGroup(dao.members(it.id)) }
     override suspend fun save(group: Group) = dao.save(
-        GroupEntity(group.id, group.name, group.description, group.photo, group.revision, group.lastEditor, group.createdAt, group.selfSince),
+        GroupEntity(group.id, group.name, group.description, group.photo, group.revision, group.lastEditor, group.createdAt, group.selfSince,
+            settings = group.settings.takeIf { it != GroupSettings() }?.let { WireJson.encodeToString(GroupSettings.serializer(), it) }),
         group.members.mapIndexed { i, m -> GroupMemberEntity(group.id, m.userId, m.admin, i, m.since) },
     )
 
@@ -27,5 +30,7 @@ class RoomGroupStore(db: AppDb) : GroupStore {
     }
 
     private fun GroupEntity.toGroup(members: List<GroupMemberEntity>) =
-        Group(id, name, description, photo, members.map { GroupMember(it.userId, it.admin, it.since) }, revision, lastEditor, createdAt, selfSince)
+        Group(id, name, description, photo, members.map { GroupMember(it.userId, it.admin, it.since) }, revision, lastEditor, createdAt, selfSince,
+            // what cannot be read (written by a later version of the app) counts as never said
+            settings = settings?.let { runCatching { WireJson.decodeFromString(GroupSettings.serializer(), it).sanitized() }.getOrNull() } ?: GroupSettings())
 }

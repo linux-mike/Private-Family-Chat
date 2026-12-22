@@ -27,6 +27,8 @@ const val URL_TAG = "url"
 fun richText(
     raw: String, linkColor: Color, codeBackground: Color = Color.Unspecified,
     highlight: String = "", highlightStyle: SpanStyle = SpanStyle(fontWeight = FontWeight.Bold), plain: Boolean = false,
+    /** The names of the people the message calls ("@Anna"): shown in bold where they stand. */
+    mentions: List<String> = emptyList(),
 ): AnnotatedString {
     val shown = if (plain) Styled(raw, emptyList()) else styled(raw)
     return buildAnnotatedString {
@@ -41,6 +43,7 @@ fun richText(
             addStyle(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline), l.start, l.end)
             addStringAnnotation(URL_TAG, l.url, l.start, l.end)
         }
+        for (r in app.familychat.core.text.mentionRanges(shown.text, mentions)) addStyle(SpanStyle(fontWeight = FontWeight.Bold), r.first, r.last + 1)
         for (r in occurrences(shown.text, highlight)) addStyle(highlightStyle, r.first, r.last + 1)
     }
 }

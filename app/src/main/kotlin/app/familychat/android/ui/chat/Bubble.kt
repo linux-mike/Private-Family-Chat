@@ -132,19 +132,23 @@ data class SelectionActions(
  * [canSend]: this phone can still write to the chat (the person was not removed, it is still in the group).
  * A deleted message can only be taken off this phone; a file that is not here yet cannot be passed on.
  */
-fun selectionActions(selected: List<ChatMessage>, now: Long, editWindowMs: Long, deleteWindowMs: Long, canSend: Boolean): SelectionActions {
+fun selectionActions(selected: List<ChatMessage>, now: Long, editWindowMs: Long, deleteWindowMs: Long, canSend: Boolean,
+                     /** This person is an admin of the group the messages are in: they may take back what others wrote too. */
+                     admin: Boolean = false,
+                     /** False in a group where only admins write, for everybody else: no answer, no change of one's words. */
+                     canWrite: Boolean = true): SelectionActions {
     val live = selected.isNotEmpty() && selected.none { it.deleted }
     val one = selected.singleOrNull()?.takeIf { !it.deleted }
     return SelectionActions(
-        reply = canSend && one != null,
+        reply = canSend && canWrite && one != null,
         react = canSend && one != null,
         copy = live && selected.any { it.body.isNotEmpty() },
         // a poll and an event belong to the chat they were made in, with its votes and answers
         forward = live && selected.all { it.attachment == null || it.filePath() != null } && selected.none { it.share?.poll != null || it.share?.event != null },
         star = live && selected.any { !it.starred },
         unstar = live && selected.all { it.starred },
-        edit = canSend && one != null && one.outgoing && one.attachment?.kind != AttachmentKind.VOICE && one.share == null && now - one.sentAt <= editWindowMs,
-        deleteForEveryone = canSend && live && selected.all { it.outgoing && now - it.sentAt <= deleteWindowMs },
+        edit = canSend && canWrite && one != null && one.outgoing && one.attachment?.kind != AttachmentKind.VOICE && one.share == null && now - one.sentAt <= editWindowMs,
+        deleteForEveryone = canSend && live && selected.all { (it.outgoing || admin) && now - it.sentAt <= deleteWindowMs },
         save = one?.filePath() != null,
         info = one != null && one.outgoing,
         pin = canSend && one != null && !one.pinned(now),
@@ -243,20 +247,29 @@ internal fun Bubble(
                 // A poll, an event or a contact card is drawn as what it is. Its words say the same for other apps.
                 val share = m.share?.takeIf { !m.deleted && drawn(it) }
                 if (share != null) ShareBody(m, selfId, nameOf, fg, quiet, knows, onShare?.takeIf { linksOpen }, canAnswer, onLongPress, Modifier.padding(top = 2.dp))
+                // the people the words call by name, as they are named on this phone
+                val everyone = stringResource(R.string.mention_all)
+                val ownName = LocalOwnName.current
+                // (worked out each time: a name that is only known later must show then)
+                val called = if (m.mentions.isEmpty()) emptyList() else mentionNames(m.mentions, selfId, ownName, everyone, nameOf)
                 val meta: @Composable () -> Unit = { Meta(m, quiet, if (failed) (if (att?.failure != null) failureText(att) else stringResource(R.string.status_failed)) else null) }
                 when {
                     m.deleted -> TextWithMeta(inset, meta) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Filled.Block, null, Modifier.size(16.dp), tint = quiet)
                             Spacer(Modifier.width(6.dp))
-                            Text(stringResource(if (m.outgoing) R.string.deleted_by_you else R.string.deleted_message), color = quiet,
+                            Text(when (val by = m.deletedBy) {
+                                    null -> stringResource(if (m.outgoing) R.string.deleted_by_you else R.string.deleted_message)
+                                    selfId -> stringResource(R.string.deleted_as_admin)
+                                    else -> stringResource(R.string.deleted_by_admin, nameOf(by))
+                                }, color = quiet,
                                 style = MaterialTheme.typography.bodyLarge, fontStyle = FontStyle.Italic)
                         }
                     }
                     share != null -> Box(inset.align(Alignment.End).padding(top = 2.dp)) { meta() }
                     m.body.isNotEmpty() -> {
                         val big = att == null && quote == null && remember(m.body) { isBigEmoji(m.body) }
-                        FlowingText(m.body, fg, big, inset, meta) { touched[0] = it }
+                        FlowingText(m.body, fg, big, inset, meta, called) { touched[0] = it }
                     }
                     else -> Box(inset.align(Alignment.End).padding(top = 2.dp)) { meta() }
                 }
@@ -280,14 +293,15 @@ private fun Meta(m: ChatMessage, color: Color, failure: String?) {
 
 /** The message's words with the time flowing after them: beside the last line when there is room, under it otherwise. */
 @Composable
-private fun FlowingText(text: String, color: Color, big: Boolean, modifier: Modifier, meta: @Composable () -> Unit, onTouch: (url: String?) -> Unit = {}) {
+private fun FlowingText(text: String, color: Color, big: Boolean, modifier: Modifier, meta: @Composable () -> Unit, mentions: List<String> = emptyList(),
+                        onTouch: (url: String?) -> Unit = {}) {
     val result = remember { arrayOfNulls<TextLayoutResult>(1) }
     val scale = LocalChatFontScale.current
     val base = MaterialTheme.typography.bodyLarge
     val style = if (big) base.copy(fontSize = 34.sp * scale, lineHeight = 42.sp * scale) else base.copy(fontSize = base.fontSize * scale, lineHeight = base.lineHeight * scale)
     val code = color.copy(alpha = 0.12f)
     // a web address is written in the words' own colour, underlined: readable on every bubble
-    val words = remember(text, color, big) { if (big) AnnotatedString(text) else richText(text, linkColor = color, codeBackground = code) }
+    val words = remember(text, color, big, mentions) { if (big) AnnotatedString(text) else richText(text, linkColor = color, codeBackground = code, mentions = mentions) }
     val watch = Modifier.pointerInput(Unit) {
         awaitEachGesture { onTouch(result[0]?.urlAt(awaitFirstDown(requireUnconsumed = false).position)) }   // looks only: nothing is consumed
     }

@@ -427,6 +427,20 @@
     <!-- What happens to a message afterwards -->
     <string name="deleted_message">This message was deleted</string>
     <string name="deleted_by_you">You deleted this message</string>
+    <string name="deleted_by_admin">Deleted by admin %1$s</string>
+    <string name="deleted_as_admin">You deleted this message as admin</string>
+    <string name="mention_all">all</string>
+    <string name="mention_pick">Mention %1$s</string>
+    <string name="group_only_admins_send">Only admins can send messages</string>
+    <string name="group_permissions">Group permissions</string>
+    <string name="group_permissions_members">Members can:</string>
+    <string name="group_permission_edit">Edit group settings</string>
+    <string name="group_permission_edit_hint">Name, picture and description</string>
+    <string name="group_permission_send">Send messages</string>
+    <string name="group_permission_add">Add other members</string>
+    <string name="note_rules">%1$s changed the group permissions</string>
+    <string name="note_rules_you">You changed the group permissions</string>
+    <string name="groups_in_common">Groups in common</string>
     <string name="edited">Edited</string>
     <string name="forwarded">Forwarded</string>
     <string name="starred">Starred</string>
