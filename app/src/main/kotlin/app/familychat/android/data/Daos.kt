@@ -110,6 +110,13 @@ class ChatSummaryRow(
     val senderName: String? = null,
 )
 
+/**
+ * What "clear chat" removes: everything of the chat but changes still on their way out, a group change this phone has
+ * yet to announce, and, if asked, starred messages.
+ */
+private const val CLEARABLE = "peerUserId = :peerUserId AND kind != 'CHANGE' AND NOT (kind = 'GROUP_NOTE' AND outgoing = 1 AND status = 'PENDING') " +
+    "AND (:keepStarred = 0 OR starred = 0)"
+
 @Dao
 abstract class MessageDao {
     @Query("SELECT EXISTS(SELECT 1 FROM messages WHERE peerUserId = :peerUserId AND outgoing = :outgoing AND id = :id)")
@@ -354,7 +361,7 @@ abstract class MessageDao {
     abstract suspend fun dropIncomingNotFrom(peerUserId: String, senders: List<String>)
 
     // What carries a reaction, an edit or a deletion to the other phones (kind CHANGE) is never shown.
-    @Query("SELECT * FROM messages WHERE peerUserId = :peerUserId AND kind != 'CHANGE' ORDER BY localOrder")
+    @Query("SELECT * FROM messages WHERE peerUserId = :peerUserId AND kind NOT IN ('CHANGE', 'CLEARED') ORDER BY localOrder")
     abstract fun messagesFlow(peerUserId: String): Flow<List<MessageEntity>>
 
     @Query("SELECT * FROM messages WHERE kind = 'CALL' ORDER BY localOrder DESC LIMIT 300")
@@ -387,6 +394,41 @@ abstract class MessageDao {
     /** Deletes the chat's messages; a contact that only existed for this chat (removed member) goes too. */
     @Query("DELETE FROM deliveries WHERE messageId IN (SELECT id FROM messages WHERE peerUserId = :peerUserId AND outgoing = 1)")
     protected abstract suspend fun deleteChatDeliveries(peerUserId: String)
+
+    @Query("SELECT attLocalPath FROM messages WHERE attLocalPath IS NOT NULL AND $CLEARABLE")
+    protected abstract suspend fun clearableFiles(peerUserId: String, keepStarred: Boolean): List<String>
+
+    @Query("DELETE FROM deliveries WHERE messageId IN (SELECT id FROM messages WHERE outgoing = 1 AND $CLEARABLE)")
+    protected abstract suspend fun clearDeliveries(peerUserId: String, keepStarred: Boolean)
+
+    @Query("DELETE FROM messages WHERE $CLEARABLE")
+    protected abstract suspend fun clearMessages(peerUserId: String, keepStarred: Boolean)
+
+    @Query("SELECT * FROM messages WHERE peerUserId = :peerUserId AND kind != 'CHANGE' ORDER BY localOrder DESC LIMIT 1")
+    protected abstract suspend fun lastOfChat(peerUserId: String): MessageEntity?
+
+    @Query("SELECT DISTINCT attLocalPath FROM messages WHERE attLocalPath IN (:paths)")
+    protected abstract suspend fun stillUsed(paths: List<String>): List<String>
+
+    /**
+     * Empties the chat and leaves [marker] in it, so that the chat stays in the list. With [keepStarred] starred
+     * messages stay. Returns the files of the removed messages that no other message refers to.
+     */
+    @Transaction
+    open suspend fun clearChat(peerUserId: String, keepStarred: Boolean, marker: MessageEntity): List<String> {
+        val files = clearableFiles(peerUserId, keepStarred)
+        val last = lastOfChat(peerUserId)
+        clearDeliveries(peerUserId, keepStarred)
+        clearMessages(peerUserId, keepStarred)
+        // If something stays (a starred message, say), the chat is in the list anyway, with that. Otherwise the
+        // line takes the place and the time of what was last in the chat: emptying a chat is no news in it.
+        if (lastOfChat(peerUserId) == null) {
+            insertRow(if (last == null) marker.copy(localOrder = nextLocalOrder())
+                      else marker.copy(localOrder = last.localOrder, sentAt = last.sentAt, serverTimestamp = last.serverTimestamp))
+        }
+        val used = files.chunked(500).flatMap { stillUsed(it) }.toSet()
+        return files.filter { it !in used }.distinct()
+    }
 
     @Query("UPDATE chat_groups SET name = '', description = '', photo = NULL WHERE 'g:' || id = :peerUserId")
     protected abstract suspend fun forgetGroupOfChat(peerUserId: String)

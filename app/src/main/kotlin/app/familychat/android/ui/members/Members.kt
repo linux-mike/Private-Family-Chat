@@ -1,5 +1,8 @@
 package app.familychat.android.ui.members
 
+import app.familychat.android.ui.chat.BlockDialog
+import app.familychat.android.ui.chat.ReportDialog
+import app.familychat.android.ui.chat.reportText
 import app.familychat.android.ui.groups.GroupAvatar
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -100,6 +103,11 @@ fun ContactScreen(peerUserId: String, isAdmin: Boolean, onBack: () -> Unit, onMe
     val code by produceState<SecurityCode?>(null, peerUserId) { value = c.securityCode(peerUserId) }
     var confirmRemove by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    val blockedIds by c.blockedIds.collectAsStateWithLifecycle()
+    val isBlocked = peerUserId in blockedIds
+    var confirmBlock by remember { mutableStateOf(false) }
+    var reportTo by remember { mutableStateOf<List<String>?>(null) }
+    val admins by produceState(emptyList<String>(), peerUserId) { value = c.reportTargets(peerUserId).map { it.displayName } }
     Scaffold(topBar = { BackTopBar(name, onBack) }) { pad ->
         Column(Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -121,11 +129,26 @@ fun ContactScreen(peerUserId: String, isAdmin: Boolean, onBack: () -> Unit, onMe
                 Text(sc.digits.chunked(5).chunked(4).joinToString("\n") { it.joinToString("  ") }, fontFamily = FontFamily.Monospace,
                     style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
             }
+            Spacer(Modifier.height(8.dp))
+            if (isBlocked) OutlinedButton(onClick = { scope.launch { c.unblock(peerUserId) } }) { Text(stringResource(R.string.unblock_contact)) }
+            else OutlinedButton(onClick = { confirmBlock = true }) { Text(stringResource(R.string.block_contact), color = MaterialTheme.colorScheme.error) }
+            if (admins.isNotEmpty()) OutlinedButton(onClick = { reportTo = admins }) { Text(stringResource(R.string.report_contact), color = MaterialTheme.colorScheme.error) }
             if (isAdmin && contact?.removed == false) {
                 Spacer(Modifier.height(16.dp))
                 OutlinedButton(onClick = { confirmRemove = true }) { Text(stringResource(R.string.remove_member), color = MaterialTheme.colorScheme.error) }
             }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        }
+    }
+    if (confirmBlock) BlockDialog(name, onDismiss = { confirmBlock = false }) { confirmBlock = false; scope.launch { c.block(peerUserId) } }
+    reportTo?.let { to ->
+        ReportDialog(name, to.joinToString(), onDismiss = { reportTo = null }) { alsoBlock ->
+            reportTo = null
+            val resources = context.resources
+            scope.launch {
+                val sent = c.report(peerUserId, reportText(resources, name, c.messagesToReport(peerUserId)), alsoBlock)
+                android.widget.Toast.makeText(context, if (sent) R.string.report_sent else R.string.report_failed, android.widget.Toast.LENGTH_LONG).show()
+            }
         }
     }
     if (confirmRemove) {

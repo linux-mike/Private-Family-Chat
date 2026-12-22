@@ -121,6 +121,13 @@ class MigrationTest {
             assertEquals(emptyList(), store.pinned("bob-id"))
             assertTrue(store.update("bob-id", false, "m9") { it.copy(pinnedUntil = Long.MAX_VALUE, pinnedAt = 1) })
             assertEquals(listOf("m9"), store.pinned("bob-id").map { it.id })
+            // and what is set for a chat, lists and blocked people (schema version 10): nothing is set, anything can be
+            val prefs = app.familychat.android.data.ChatPrefsStore(db)
+            assertEquals(app.familychat.core.chats.ChatPrefs(), prefs.of("bob-id"))
+            assertTrue(prefs.pin(listOf("bob-id")))
+            val list = prefs.createList("Family", listOf("bob-id"))
+            assertEquals(mapOf("bob-id" to setOf(list)), prefs.memberships().first())
+            prefs.block("bob-id"); assertEquals(setOf("bob-id"), prefs.blockedNow())
             // and messages set for a later time (schema version 7)
             val later = app.familychat.android.data.ScheduledStore(db)
             assertNull(later.next().first())

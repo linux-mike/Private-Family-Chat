@@ -62,6 +62,7 @@ fun Route.wsRoute(deps: Deps) {
                     }
                     is ClientFrame.Presence -> deps.presence.report(conn, parsed)
                     is ClientFrame.Watch -> deps.presence.watch(conn, parsed)
+                    is ClientFrame.Blocked -> deps.presence.blocked(conn, parsed)
                 }
             }
         } catch (e: IOException) {

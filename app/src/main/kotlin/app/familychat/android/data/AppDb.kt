@@ -28,6 +28,10 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         GroupMemberEntity::class,
         DeliveryEntity::class,
         DraftEntity::class,
+        ChatPrefsEntity::class,
+        ChatListEntity::class,
+        ChatListMemberEntity::class,
+        BlockedEntity::class,
         SessionEntity::class,
         PreKeyEntity::class,
         SignedPreKeyEntity::class,
@@ -45,11 +49,12 @@ abstract class AppDb : RoomDatabase() {
     abstract fun messageDao(): MessageDao
     abstract fun groupDao(): GroupDao
     abstract fun signalDao(): SignalDao
+    abstract fun chatListDao(): ChatListDao
 
     companion object {
         const val DEFAULT_NAME = "familychat.db"
         /** The shape of the data this app version reads and writes. */
-        const val VERSION = 9
+        const val VERSION = 10
 
         /** Messages can carry a file. Only adds nullable columns, so every existing row stays as it is. */
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -131,6 +136,17 @@ abstract class AppDb : RoomDatabase() {
             }
         }
 
+        /** 9 → 10: what is set for a chat (archived, pinned, muted, marked unread), the owner's lists, and blocked people. */
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS `chat_prefs` (`chatId` TEXT NOT NULL, `archived` INTEGER NOT NULL, `pinnedAt` INTEGER, `mutedUntil` INTEGER, `markedUnread` INTEGER NOT NULL, PRIMARY KEY(`chatId`))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `chat_lists` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `position` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `chat_list_members` (`listId` TEXT NOT NULL, `chatId` TEXT NOT NULL, PRIMARY KEY(`listId`, `chatId`))")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_chat_list_members_chatId` ON `chat_list_members` (`chatId`)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `blocked` (`userId` TEXT NOT NULL, `at` INTEGER NOT NULL, PRIMARY KEY(`userId`))")
+            }
+        }
+
         /**
          * Opens (creating if necessary) the encrypted database [name] in the app's database
          * directory. Keep one instance per process and file. The file itself is opened lazily on
@@ -145,7 +161,7 @@ abstract class AppDb : RoomDatabase() {
             val factory = SupportOpenHelperFactory(key.copyOf(), null, false)
             return Room.databaseBuilder(context.applicationContext, AppDb::class.java, name)
                 .openHelperFactory(factory)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
                 .build()
         }
 

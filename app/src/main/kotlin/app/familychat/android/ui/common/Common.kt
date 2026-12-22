@@ -2,6 +2,7 @@
 
 package app.familychat.android.ui.common
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.material3.TopAppBarColors
 import app.familychat.android.ui.theme.brandBar
 import android.content.ClipData
@@ -61,7 +62,9 @@ fun avatarColor(id: String): Color = avatarColors[(id.hashCode() and 0x7FFFFFFF)
 @Composable
 fun Avatar(userId: String, name: String, avatarVersion: Int, size: Dp = 48.dp, modifier: Modifier = Modifier) {
     val c = container()
-    val photo by produceState<ImageBitmap?>(null, userId, avatarVersion) { value = c.avatar(userId, avatarVersion) }
+    val own by c.selfMember.collectAsStateWithLifecycle()
+    val version = avatarVersionFor(userId, avatarVersion, c.selfId, own?.avatarVersion ?: 0)
+    val photo by produceState<ImageBitmap?>(null, userId, version) { value = c.avatar(userId, version) }
     val color = avatarColor(userId)
     Box(modifier.size(size).clip(CircleShape).background(color).clearAndSetSemantics { }, contentAlignment = Alignment.Center) {
         val p = photo
@@ -72,6 +75,13 @@ fun Avatar(userId: String, name: String, avatarVersion: Int, size: Dp = 48.dp, m
         }
     }
 }
+
+/**
+ * Which picture to show for [userId]. The lists that draw people take it from the contacts, and the phone's owner is
+ * not among their own contacts: wherever they appear themselves (a group's members, who reacted, who has read) the
+ * caller knows nothing ([given] is 0), and what the phone knows about its owner counts.
+ */
+fun avatarVersionFor(userId: String, given: Int, selfId: String?, ownVersion: Int): Int = if (userId == selfId) maxOf(given, ownVersion) else given
 
 @Composable
 fun BackTopBar(title: String, onBack: () -> Unit, actions: @Composable () -> Unit = {}) {

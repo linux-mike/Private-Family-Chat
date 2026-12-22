@@ -37,10 +37,22 @@ sealed interface ClientFrame {
      */
     @Serializable @SerialName("watch")
     data class Watch(val userIds: List<String>) : ClientFrame
+
+    /**
+     * The people this phone's owner has blocked: the whole list, in place of what the server knew. Between the owner
+     * and each of them, neither is shown whether the other is online or when they were last seen. (That their
+     * messages and calls are not let in is the phone's own doing; the server cannot read what a message is.)
+     * Since 0.8.0; sent after every connect and whenever the list changes. At most [MAX_BLOCKED] people.
+     */
+    @Serializable @SerialName("blocked")
+    data class Blocked(val userIds: List<String>) : ClientFrame
 }
 
 /** How many people one connection can ask about at a time ([ClientFrame.Watch]). */
 const val MAX_WATCHED = 50
+
+/** How many people one person can have blocked ([ClientFrame.Blocked]). */
+const val MAX_BLOCKED = 1000
 
 /** Frames the server sends over the WebSocket. */
 @Serializable

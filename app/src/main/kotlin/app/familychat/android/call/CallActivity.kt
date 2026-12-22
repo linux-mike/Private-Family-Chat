@@ -173,6 +173,15 @@ class CallActivity : ComponentActivity() {
 
         /** Calls someone: the screen asks for the microphone (and camera) if need be, then starts the call. */
         fun call(context: Context, peerUserId: String, video: Boolean) {
+            // Someone who is blocked is not called either: unblock them first.
+            val container = (context.applicationContext as app.familychat.android.FamilyChatApp).container
+            if (peerUserId in container.blockedIds.value) {
+                container.scope.launch(kotlinx.coroutines.Dispatchers.Main) {
+                    val name = container.contacts.get(peerUserId)?.displayName ?: context.getString(R.string.unknown_name)
+                    android.widget.Toast.makeText(context.applicationContext, context.getString(R.string.call_blocked, name), android.widget.Toast.LENGTH_LONG).show()
+                }
+                return
+            }
             context.startActivity(intent(context).setAction(ACTION_CALL).putExtra(EXTRA_PEER, peerUserId).putExtra(EXTRA_VIDEO, video))
         }
 

@@ -176,13 +176,15 @@ fun ForwardDialog(onDismiss: () -> Unit, onSend: (List<String>) -> Unit) {
     var picked by remember { mutableStateOf(listOf<String>()) }
 
     class Target(val id: String, val name: String, val avatarVersion: Int, val groupPhoto: String?)
-    val targets = remember(chats, contacts, groups) {
+    val blocked by c.blockedIds.collectAsStateWithLifecycle()
+    val targets = remember(chats, contacts, groups, blocked) {
         val open = groups.filter { it.has(selfId) }.associateBy { it.chatId }
-        val fromChats = chats.filter { !it.removed && (!it.isGroup || it.peerUserId in open) }
+        // nothing is written to someone who is blocked, so nothing is forwarded to them either
+        val fromChats = chats.filter { !it.removed && it.peerUserId !in blocked && (!it.isGroup || it.peerUserId in open) }
             .map { Target(it.peerUserId, it.displayName, it.avatarVersion, it.groupPhoto) }
         val seen = fromChats.map { it.id }.toSet()
         val restGroups = open.values.filter { it.chatId !in seen }.map { Target(it.chatId, it.name, 0, it.photo) }
-        val restPeople = contacts.filter { it.userId !in seen && it.userId != selfId }.map { Target(it.userId, it.displayName, it.avatarVersion, null) }
+        val restPeople = contacts.filter { it.userId !in seen && it.userId != selfId && it.userId !in blocked }.map { Target(it.userId, it.displayName, it.avatarVersion, null) }
         fromChats + restGroups + restPeople
     }
 

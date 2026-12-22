@@ -184,4 +184,56 @@ class PresenceTest {
             assertNull(old.nextOrNull())
         }
     }
+
+    // ---- blocked people
+
+    private fun id(s: String) = UUID.fromString(s)
+
+    @Test fun `between someone and a person they blocked nobody is shown to the other`() = withApp { h ->
+        val a = h.join("A"); val b = h.join("B")
+        h.socket(a.authToken) {
+            val blocked = this
+            arrive(); sendFrame(ClientFrame.Watch(listOf(b.userId))); presence()
+            h.socket(b.authToken) {
+                arrive(); assertEquals(ServerFrame.Presence(b.userId, true, null), blocked.presence())
+                sendFrame(ClientFrame.Watch(listOf(a.userId))); assertEquals(ServerFrame.Presence(a.userId, true, null), presence())
+                sendFrame(ClientFrame.Blocked(listOf(a.userId)))
+                assertEquals(ServerFrame.Presence(b.userId, false, null), blocked.presence(), "the one who is blocked is told at once that there is nothing to see")
+                assertEquals(ServerFrame.Presence(a.userId, false, null), presence(), "and the one who blocked sees nothing of them either")
+                // asking again changes nothing, and comings and goings are not told
+                blocked.sendFrame(ClientFrame.Watch(listOf(b.userId))); assertEquals(ServerFrame.Presence(b.userId, false, null), blocked.presence())
+                sendFrame(ClientFrame.Presence(false)); sendFrame(ClientFrame.Presence(true))
+                sendFrame(ClientFrame.Blocked(emptyList()))
+                assertEquals(ServerFrame.Presence(b.userId, true, null), blocked.presence(), "unblocked: shown again as things stand now, and nothing was told in between")
+                assertEquals(ServerFrame.Presence(a.userId, true, null), presence())
+            }
+        }
+    }
+
+    @Test fun `who is blocked is kept, also after the server was started again`() = withApp { h ->
+        val a = h.join("A"); val b = h.join("B"); val c = h.join("C")
+        h.socket(b.authToken) {
+            arrive()
+            sendFrame(ClientFrame.Blocked(listOf(a.userId, "not an id", b.userId, UUID.randomUUID().toString(), c.userId)))
+            sendFrame(ClientFrame.Blocked(listOf(a.userId)))
+            sendFrame(ClientFrame.Watch(listOf(a.userId))); presence()
+        }
+        assertEquals(mapOf(id(b.userId) to setOf(id(a.userId))), Deps(h.deps.db, h.deps.config).blocks.all(), "only the last list counts; no strangers, not oneself")
+        h.socket(b.authToken) {
+            arrive()
+            h.socket(a.authToken) {
+                arrive(); sendFrame(ClientFrame.Watch(listOf(b.userId, c.userId)))
+                assertEquals(ServerFrame.Presence(b.userId, false, null), presence())
+                assertEquals(ServerFrame.Presence(c.userId, false, null), presence())
+            }
+        }
+    }
+
+    @Test fun `someone who is removed takes their blocks with them`() = withApp { h ->
+        val a = h.join("A"); val b = h.join("B")
+        h.socket(b.authToken) { arrive(); sendFrame(ClientFrame.Blocked(listOf(a.userId))); sendFrame(ClientFrame.Watch(emptyList())); delay(200) }
+        assertEquals(1, h.deps.blocks.all().size)
+        h.deps.db.tx { c -> c.prepareStatement("DELETE FROM users WHERE id = ?").use { it.setObject(1, id(a.userId)); it.executeUpdate() } }
+        assertEquals(emptyMap(), h.deps.blocks.all())
+    }
 }

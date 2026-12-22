@@ -2,6 +2,28 @@
 
 package app.familychat.android.ui.home
 
+import app.familychat.android.data.ChatSummary
+import app.familychat.core.chats.stillPicked
+import app.familychat.core.chats.ListedChat
+import android.widget.Toast
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
+import app.familychat.android.ui.chats.ListDraft
+import app.familychat.android.ui.chats.ListEditorDialog
+import app.familychat.android.ui.chats.ListPickerDialog
+import app.familychat.android.ui.chats.MuteDialog
+import app.familychat.android.ui.chats.SelectionActions
+import app.familychat.android.ui.chats.SelectionButtons
+import app.familychat.android.ui.chats.listedChats
+import app.familychat.android.ui.chats.selectionState
+import app.familychat.core.chats.FAVOURITES
+import app.familychat.core.chats.muteUntil
+import app.familychat.core.chats.unreadChats
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -63,14 +85,45 @@ fun HomeScreen(isAdmin: Boolean, onOpenChat: (String) -> Unit, onNewChat: () -> 
                onInvite: () -> Unit, onSettings: () -> Unit, onNewCall: () -> Unit, onStarred: () -> Unit = {}, onSearch: () -> Unit = {}) {
     val c = container()
     val conn by c.connState.collectAsStateWithLifecycle()
-    val chats by c.messages.chats().collectAsStateWithLifecycle(initialValue = null)
+    val all = listedChats()
     val calls by c.messages.calls().collectAsStateWithLifecycle(initialValue = null)
     val seenAt by c.calls.callsSeenAt.collectAsStateWithLifecycle()
     val pager = rememberPagerState { 2 }
     val scope = rememberCoroutineScope()
     var menu by remember { mutableStateOf(false) }
 
-    val unread = chats.orEmpty().count { it.unreadCount > 0 }
+    val unread = unreadChats(all.orEmpty())
+    val context = LocalContext.current
+
+    // ---- chats picked by holding one, and the archive
+    var selected by remember { mutableStateOf(emptySet<String>()) }
+    var archivedView by rememberSaveable { mutableStateOf(false) }
+    var muting by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
+    var listing by remember { mutableStateOf(false) }
+    var newList by remember { mutableStateOf(false) }
+    val lists by c.chatPrefs.lists().collectAsStateWithLifecycle(initialValue = emptyList())
+    val picked = remember(all, selected) { all.orEmpty().filter { it.id in selected } }
+    // The chats on screen (the filter is the list's own business). What is not on screen is not picked, and
+    // "select all" means all of these.
+    var shown by remember { mutableStateOf(emptyList<ListedChat<ChatSummary>>()) }
+    LaunchedEffect(shown) { val still = stillPicked(selected, shown); if (still.size != selected.size) selected = still }
+    LaunchedEffect(all) {
+        val known = all ?: return@LaunchedEffect
+        if (picked.size != selected.size) selected = picked.map { it.id }.toSet()          // a chat that is gone is no longer picked
+        if (archivedView && known.none { it.prefs.archived }) archivedView = false           // the last one left the archive
+    }
+    fun done() { selected = emptySet(); muting = false; deleting = false; listing = false; newList = false }
+    val actions = SelectionActions(
+        pin = { on -> val ids = selected; done(); scope.launch { if (!on) c.chatPrefs.unpin(ids) else if (!c.chatPrefs.pin(ids)) Toast.makeText(context, R.string.pin_limit, Toast.LENGTH_LONG).show() } },
+        delete = { scope.launch { if (selected.all { c.mayDeleteChat(it) }) deleting = true else Toast.makeText(context, R.string.group_leave_first, Toast.LENGTH_LONG).show() } },
+        mute = { on -> if (on) muting = true else { val ids = selected; done(); scope.launch { c.chatPrefs.mute(ids, null) } } },
+        archive = { on -> val ids = selected; done(); scope.launch { c.chatPrefs.archive(ids, on) } },
+        markUnread = { on -> val ids = selected; done(); scope.launch { if (on) c.chatPrefs.markUnread(ids, true) else ids.forEach { c.markRead(it) } } },
+        favourite = { on -> val ids = selected; done(); scope.launch { if (on) c.chatPrefs.addToList(FAVOURITES, ids) else c.chatPrefs.removeFromList(FAVOURITES, ids) } },
+        addToList = { listing = true },
+        selectAll = { selected = shown.map { it.id }.toSet() },
+    )
     val missed = missedSince(calls.orEmpty(), seenAt)
     // Looking at the calls is what clears their count — also for a call missed while the list is on screen.
     val newest = calls.orEmpty().maxOfOrNull { it.sentAt }
@@ -78,10 +131,21 @@ fun HomeScreen(isAdmin: Boolean, onOpenChat: (String) -> Unit, onNewChat: () -> 
 
     // Back leads to the chats first, and only from there out of the app.
     BackHandler(enabled = pager.currentPage != CHATS) { scope.launch { pager.animateScrollToPage(CHATS) } }
+    BackHandler(enabled = archivedView) { archivedView = false }
+    BackHandler(enabled = selected.isNotEmpty()) { done() }
 
     Scaffold(
         topBar = {
-            TopAppBar(
+            if (selected.isNotEmpty()) TopAppBar(
+                navigationIcon = { IconButton({ done() }) { Icon(Icons.Filled.Close, stringResource(R.string.clear_selection)) } },
+                title = { Text(stringResource(R.string.selected_count, selected.size)) },
+                actions = { SelectionButtons(selectionState(picked, System.currentTimeMillis()), actions) },
+                colors = brandBarColors(),
+            ) else if (archivedView) TopAppBar(
+                navigationIcon = { IconButton({ archivedView = false }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back)) } },
+                title = { Text(stringResource(R.string.archived)) },
+                colors = brandBarColors(),
+            ) else TopAppBar(
                 title = {
                     Column {
                         Text(stringResource(R.string.app_name))
@@ -103,7 +167,7 @@ fun HomeScreen(isAdmin: Boolean, onOpenChat: (String) -> Unit, onNewChat: () -> 
             )
         },
         bottomBar = {
-            NavigationBar {
+            if (!archivedView) NavigationBar {
                 Tab(Icons.AutoMirrored.Filled.Chat, stringResource(R.string.tab_chats), unread, stringResource(R.string.tab_unread, unread), pager.currentPage == CHATS) {
                     scope.launch { pager.animateScrollToPage(CHATS) }
                 }
@@ -114,18 +178,34 @@ fun HomeScreen(isAdmin: Boolean, onOpenChat: (String) -> Unit, onNewChat: () -> 
         },
         floatingActionButton = {
             val onCalls = pager.currentPage == CALLS
-            FloatingActionButton(onClick = if (onCalls) onNewCall else onNewChat, containerColor = MaterialTheme.colorScheme.secondary, contentColor = MaterialTheme.colorScheme.onSecondary) {
+            if (!archivedView && selected.isEmpty()) FloatingActionButton(onClick = if (onCalls) onNewCall else onNewChat, containerColor = MaterialTheme.colorScheme.secondary, contentColor = MaterialTheme.colorScheme.onSecondary) {
                 if (onCalls) Icon(Icons.Filled.AddIcCall, stringResource(R.string.new_call)) else Icon(Icons.AutoMirrored.Filled.Chat, stringResource(R.string.new_chat))
             }
         },
     ) { pad ->
         Column(Modifier.fillMaxSize().padding(pad)) {
             UpdateBanner()
-            HorizontalPager(pager, Modifier.fillMaxSize()) { page ->
-                if (page == CHATS) ChatList(onOpenChat = onOpenChat) else CallsList(onOpenChat = onOpenChat)
+            val pick: (String) -> Unit = { id -> selected = if (id in selected) selected - id else selected + id }
+            if (archivedView) ChatList(all, selected, pick, onOpenChat, archivedView = true, onShown = { shown = it })
+            else HorizontalPager(pager, Modifier.fillMaxSize(), userScrollEnabled = selected.isEmpty()) { page ->
+                if (page == CHATS) ChatList(all, selected, pick, onOpenChat, onOpenArchived = { archivedView = true }, onShown = { shown = it }) else CallsList(onOpenChat = onOpenChat)
             }
         }
     }
+
+    if (muting) MuteDialog(onDismiss = { muting = false }) { choice ->
+        val ids = selected; done()
+        scope.launch { c.chatPrefs.mute(ids, muteUntil(choice, System.currentTimeMillis())) }
+    }
+    if (deleting) AlertDialog(onDismissRequest = { deleting = false },
+        text = { Text(pluralStringResource(R.plurals.delete_chats_confirm, selected.size, selected.size)) },
+        confirmButton = { TextButton({ val ids = selected; done(); scope.launch { ids.forEach { c.deleteChat(it) } } }) { Text(stringResource(R.string.delete)) } },
+        dismissButton = { TextButton({ deleting = false }) { Text(stringResource(R.string.cancel)) } })
+    if (listing) ListPickerDialog(lists, onDismiss = { listing = false },
+        onPick = { list -> val ids = selected; done(); scope.launch { c.chatPrefs.addToList(list.id, ids) } },
+        onNew = { listing = false; newList = true })
+    if (newList) ListEditorDialog(ListDraft(null, "", selected), all.orEmpty().map { it.chat }, onDismiss = { newList = false },
+        onSave = { name, ids -> done(); scope.launch { c.chatPrefs.createList(name, ids) } })
 }
 
 @Composable

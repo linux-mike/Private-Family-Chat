@@ -188,6 +188,13 @@ class RoomMessageStore(db: AppDb, private val clock: () -> Long = System::curren
     /** Deletes the chat's messages from this phone (queued receipts for the peer are still sent). */
     suspend fun deleteChat(peerUserId: String) = dao.deleteChat(peerUserId)
 
+    /**
+     * Empties the chat on this phone; the chat itself stays in the list. Starred messages stay if [keepStarred].
+     * Returns the paths of the files that went with the removed messages and that nothing else refers to.
+     */
+    suspend fun clearChat(peerUserId: String, keepStarred: Boolean): List<String> = dao.clearChat(peerUserId, keepStarred,
+        ChatMessage("cleared-${java.util.UUID.randomUUID()}", peerUserId, false, "", clock(), null, MsgStatus.RECEIVED_READ, MsgKind.CLEARED).toEntity())
+
     /** Whether a message of one's own with this id is in a chat. */
     suspend fun hasOutgoing(id: String): Boolean = dao.outgoing(id) != null
 

@@ -17,7 +17,8 @@ class Deps(val db: Db, val config: Config, val registerLimitPerHour: Int = 10) {
     val registration = Registration(db, users, invites, preKeys)
     val media = Media(db, java.io.File(config.mediaDir), config.maxMediaBytes, config.mediaQuotaBytes, config.mediaReserveBytes)
     val hub = Hub()
-    val presence = app.familychat.server.ws.PresenceBoard(hub, users)
+    val blocks = app.familychat.server.repo.Blocks(db)
+    val presence = app.familychat.server.ws.PresenceBoard(hub, users, blocks)
     val appFiles = app.familychat.server.http.AppFiles(config.appDir)
     val registerLimiter = RateLimiter(registerLimitPerHour, 3_600_000)
 }

@@ -13,6 +13,8 @@ class PresenceFramesTest {
         assertEquals(ClientFrame.Presence(true), again<ClientFrame>(ClientFrame.Presence(true)))
         assertEquals(ClientFrame.Presence(false, share = false), again<ClientFrame>(ClientFrame.Presence(false, share = false)))
         assertEquals(ClientFrame.Watch(listOf("u1", "u2")), again<ClientFrame>(ClientFrame.Watch(listOf("u1", "u2"))))
+        assertEquals(ClientFrame.Blocked(listOf("u1")), again<ClientFrame>(ClientFrame.Blocked(listOf("u1"))))
+        assertEquals("""{"t":"blocked","userIds":[]}""", WireJson.encodeToString<ClientFrame>(ClientFrame.Blocked(emptyList())))
         assertTrue((WireJson.decodeFromString<ClientFrame>("""{"t":"presence","online":true}""") as ClientFrame.Presence).share)
     }
 

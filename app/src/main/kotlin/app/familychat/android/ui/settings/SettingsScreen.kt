@@ -1,5 +1,6 @@
 package app.familychat.android.ui.settings
 
+import app.familychat.android.ui.chat.BlockedListDialog
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
 import app.familychat.android.ui.theme.Wallpaper
@@ -101,6 +102,14 @@ fun ThemeDialog(choice: ThemeChoice, onPick: (ThemeChoice) -> Unit, onDismiss: (
 
 @Composable
 fun SettingsScreen(onBack: () -> Unit, onWallpaper: () -> Unit = {}) {
+    val blockedContainer = container()
+    val blockedScope = rememberCoroutineScope()
+    val blockedIds by blockedContainer.blockedIds.collectAsStateWithLifecycle()
+    val blockedPeople by blockedContainer.contacts.byId().collectAsStateWithLifecycle(initialValue = emptyMap())
+    var showBlocked by remember { mutableStateOf(false) }
+    val unknownName = stringResource(R.string.unknown_name)
+    if (showBlocked) BlockedListDialog(blockedIds.map { it to (blockedPeople[it]?.displayName ?: unknownName) }.sortedBy { it.second.lowercase() },
+        onDismiss = { showBlocked = false }) { id -> blockedScope.launch { blockedContainer.unblock(id) } }
     val context = LocalContext.current
     var battery by remember { mutableStateOf(batteryExempt(context)) }
     LifecycleResumeEffect(Unit) { battery = batteryExempt(context); onPauseOrDispose { } }
@@ -128,6 +137,7 @@ fun SettingsScreen(onBack: () -> Unit, onWallpaper: () -> Unit = {}) {
             val presence = container().presenceSetting
             val presenceOn by presence.on.collectAsStateWithLifecycle()
             SwitchEntry(stringResource(R.string.settings_last_seen), stringResource(R.string.settings_last_seen_body), presenceOn, presence::set)
+            Entry(stringResource(R.string.settings_blocked), if (blockedIds.isEmpty()) stringResource(R.string.settings_blocked_none) else blockedIds.size.toString()) { showBlocked = true }
             Entry(stringResource(R.string.settings_notifications)) {
                 context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
             }

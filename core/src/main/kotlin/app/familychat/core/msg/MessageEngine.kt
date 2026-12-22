@@ -109,6 +109,22 @@ class MessageEngine(
     private val _events = MutableSharedFlow<EngineEvent>(extraBufferCapacity = 512, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     val events: SharedFlow<EngineEvent> = _events
 
+    /** The people this phone's owner has blocked; null until the owner's list is known. */
+    @Volatile private var blocked: Set<String>? = null
+
+    /**
+     * From now on these people are blocked, and nobody else. What they write to this phone's owner alone, their
+     * changes to such messages, their typing and their calls are not let in, and nothing answers them: for them a
+     * message stays at one tick. In a group they share they are heard as before. The server is told the list as
+     * well, so that neither side sees whether the other is online.
+     */
+    fun setBlocked(userIds: Set<String>) {
+        blocked = userIds
+        connection.send(ClientFrame.Blocked(userIds.toList()))
+    }
+
+    private fun shutOut(userId: String) = blocked?.contains(userId) == true
+
     /** Where call signalling goes. Without it, calls are ignored. */
     @Volatile var calls: app.familychat.core.call.CallSignals? = null
     /**
@@ -172,7 +188,11 @@ class MessageEngine(
             scope.launch {
                 connection.state.collect { state ->
                     when (state) {
-                        ConnState.CONNECTED -> { presence.onConnected(); guarded("connect") { onConnected() } }
+                        ConnState.CONNECTED -> {
+                            // first of all, so that what the server answers next already leaves blocked people out
+                            blocked?.let { connection.send(ClientFrame.Blocked(it.toList())) }
+                            presence.onConnected(); guarded("connect") { onConnected() }
+                        }
                         ConnState.UNAUTHORIZED -> { presence.onDisconnected(); _events.emit(EngineEvent.Unauthorized) }
                         else -> { presence.onDisconnected(); inFlight.clear(); receiptsInFlight.clear() }
                     }
@@ -363,7 +383,8 @@ class MessageEngine(
         val marks = store.markIncomingRead(peerUserId)
         if (marks.isEmpty()) return@withContext
         // Each sender is told about their own messages: in a group that is several people.
-        for ((sender, theirs) in marks.groupBy({ it.senderUserId }, { it.id })) store.enqueueReceipt(sender, ReceiptKind.READ, theirs)
+        // Someone who is blocked is not told that what they wrote earlier has now been read. (In a group they are.)
+        for ((sender, theirs) in marks.groupBy({ it.senderUserId }, { it.id })) if (!(sender == peerUserId && shutOut(sender))) store.enqueueReceipt(sender, ReceiptKind.READ, theirs)
         guarded("receipt") { flushReceipts() }
     }
 
@@ -831,7 +852,7 @@ class MessageEngine(
                 val f = inFlight.remove(frame.clientMsgId) ?: return
                 if (f.to != null) deliveryFailed(f.id, f.to) else fail(f.id)
             }
-            is ServerFrame.Typing -> onTyping(frame.fromUserId, frame.typing)
+            is ServerFrame.Typing -> if (!shutOut(frame.fromUserId)) onTyping(frame.fromUserId, frame.typing)
             is ServerFrame.Presence -> presence.onFrame(frame)
             ServerFrame.MembersChanged -> _events.emit(EngineEvent.MembersChanged)
             ServerFrame.QueueEmpty -> { backlog = false; calls?.onBacklogDone() }
@@ -840,22 +861,26 @@ class MessageEngine(
 
     private suspend fun onDeliver(d: ServerFrame.Deliver) {
         val peerId = d.fromUserId
+        // Someone who is blocked: what they send to this phone's owner alone is read (the keys must stay in step)
+        // and then dropped, without a trace and without an answer. Groups go on as before.
+        val shut = shutOut(peerId)
         when (val r = crypto.decrypt(PeerAddress(peerId, d.fromDeviceId), d.type, d.ciphertext)) {
             is Decrypted.Ok -> {
-                if (r.identityChanged) securityCodeChanged(peerId)
+                if (r.identityChanged && !shut) securityCodeChanged(peerId)
                 when (val c = r.content) {
-                    is Content.Text -> if (c.groupId == null) onText(peerId, peerId, c, d.serverTimestamp) else onGroupText(peerId, c, d.serverTimestamp)
+                    is Content.Text -> if (c.groupId != null) onGroupText(peerId, c, d.serverTimestamp) else if (!shut) onText(peerId, peerId, c, d.serverTimestamp)
                     is Content.Receipt -> onReceipt(peerId, c)
-                    is Content.Change -> onChange(peerId, c, d.serverTimestamp)
+                    is Content.Change -> if (c.groupId != null || !shut) onChange(peerId, c, d.serverTimestamp)
                     is Content.Resync -> onResync(peerId)
                     is Content.GroupUpdate -> onGroupUpdate(peerId, c, d.serverTimestamp)
-                    is Content.Call -> calls?.onSignal(peerId, c, d.serverTimestamp, backlog)
-                    is Content.GroupCall -> calls?.onGroupSignal(peerId, c, d.serverTimestamp, backlog)
+                    is Content.Call -> if (!shut) calls?.onSignal(peerId, c, d.serverTimestamp, backlog)
+                    is Content.GroupCall -> if (!shut || groups.group(c.groupId)?.has(self.userId) == true) calls?.onGroupSignal(peerId, c, d.serverTimestamp, backlog)
                 }
             }
             is Decrypted.Failed -> {
-                if (r.identityChanged) securityCodeChanged(peerId)
+                if (r.identityChanged && !shut) securityCodeChanged(peerId)
                 if (r.reason == "duplicate") return   // a redelivery of something already handled
+                if (shut) { if (r.reason != "unsupported_content") requestResync(peerId); return }   // no line in the chat; the keys are still put right, for the groups
                 if (r.reason == "unsupported_content") {
                     // A newer app sent something this one cannot show. The keys are fine, so nothing is renewed; and
                     // one line a day per person says it, however many such messages come.
@@ -876,6 +901,9 @@ class MessageEngine(
         val groupId = c.groupId?.takeIf { GROUP_ID.matches(it) } ?: return
         val chatId = app.familychat.protocol.groupChatId(groupId)
         val group = groups.group(groupId)
+        // Someone who is blocked is heard in a group both are in, and nowhere else: not in one they try to open with
+        // this phone's owner (see onGroupUpdate), and they get no answer either.
+        if (shutOut(senderId) && group?.has(self.userId) != true) return
         // Only members write in a group, and only to members. A group this phone has not heard of yet may be one it
         // is just being added to: its messages are kept, unannounced, until the group arrives (see onGroupUpdate).
         // This phone is out of that group (it may even have deleted it): whoever writes to it there is told.
@@ -895,6 +923,9 @@ class MessageEngine(
         val u = raw.sanitized() ?: return
         val me = self.userId
         val current = groups.group(u.groupId)
+        // Someone who is blocked cannot bring this phone's owner into a group, new or one they had left. In a group
+        // both are in, what they do counts as before.
+        if (shutOut(senderId) && current?.has(self.userId) != true) return
         val announced = u.members.map { GroupMember(it.userId, it.admin, it.since) }
         val mine = announced.firstOrNull { it.userId == me }   // this person as the change lists them, if it does
         val fromAnnouncedAdmin = announced.any { it.userId == senderId && it.admin }

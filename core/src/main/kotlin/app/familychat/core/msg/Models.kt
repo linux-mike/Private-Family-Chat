@@ -21,7 +21,9 @@ enum class MsgStatus { PENDING, SENT, DELIVERED, READ, FAILED, RECEIVED, RECEIVE
  */
 enum class MsgKind { TEXT, UNDECRYPTABLE, SECURITY_CODE_CHANGED, GROUP_NOTE, UNSUPPORTED, CALL, CHANGE,
     /** "… pinned a message", a line in the chat: the body is the id of that message; who pinned it is the line's writer. */
-    PIN_NOTE }
+    PIN_NOTE,
+    /** Its owner emptied the chat. Nothing to show: the line only keeps the chat in the list, where it was. */
+    CLEARED }
 
 /** Where a file is on its way between this phone and the server. */
 enum class TransferState { NONE, IN_PROGRESS, DONE, FAILED }

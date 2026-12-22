@@ -1,5 +1,11 @@
 package app.familychat.android
 
+import app.familychat.core.chats.reportedMessages
+import app.familychat.android.data.ContactEntity
+import kotlinx.coroutines.flow.first
+import app.familychat.android.data.ChatPrefsStore
+import app.familychat.core.chats.notifies
+import app.familychat.protocol.groupIdOf
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -117,6 +123,10 @@ class AppContainer(private val app: Application) {
     lateinit var messages: RoomMessageStore; private set
     lateinit var groups: RoomGroupStore; private set
     lateinit var scheduled: ScheduledStore; private set
+    /** What the owner set for their chats (archived, pinned, muted, marked unread), their lists, and who is blocked. */
+    lateinit var chatPrefs: ChatPrefsStore; private set
+    /** Who is blocked, as the screens and the call button need it: at hand without waiting. */
+    val blockedIds = MutableStateFlow<Set<String>>(emptySet())
     val notifier = Notifier(app, this)
     val api = ServerApi(BuildConfig.SERVER_URL) { if (::accounts.isInitialized) accounts.cachedToken() else null }
 
@@ -179,7 +189,9 @@ class AppContainer(private val app: Application) {
             try {
                 // An older version put over a newer one's data must not touch it (and must not end at every start).
                 db = AppDb.openIfReadable(app) ?: run { session.value = Session.NewerData; return@launch }
-                accounts = AccountStore(db); contacts = ContactStore(db); messages = RoomMessageStore(db); groups = RoomGroupStore(db); scheduled = ScheduledStore(db)
+                accounts = AccountStore(db); contacts = ContactStore(db); messages = RoomMessageStore(db); groups = RoomGroupStore(db); scheduled = ScheduledStore(db); chatPrefs = ChatPrefsStore(db)
+                blockedIds.value = chatPrefs.blockedNow()
+                scope.launch { chatPrefs.blocked().collect { blockedIds.value = it.toSet() } }
                 val account = accounts.load()
                 if (account != null) activate(account) else session.value = Session.NoAccount
             } finally {
@@ -220,7 +232,9 @@ class AppContainer(private val app: Application) {
         val engine = MessageEngine(self, api, connection, crypto, signal, messages, scope, preKeyIds = { n -> accounts.reservePreKeyIds(n) },
             mediaDir = files.received, tempDir = files.transfer, groups = groups)
         val scheduler = Scheduler(scheduled, System::currentTimeMillis, wasSent = { id -> messages.hasOutgoing(id) },
-            send = { m -> sendOrRefuse { engine.sendText(m.peerUserId, m.body, id = m.id) } })
+            // nothing is written to someone who is blocked, also not what was set for later before
+            send = { m -> m.peerUserId !in chatPrefs.blockedNow() && sendOrRefuse { engine.sendText(m.peerUserId, m.body, id = m.id) } })
+        engine.setBlocked(chatPrefs.blockedNow())
         engine.presence.setSharing(presenceSetting.on.value)
         val jobs = listOf(
             scope.launch { presenceSetting.on.collect { engine.presence.setSharing(it) } },
@@ -252,7 +266,8 @@ class AppContainer(private val app: Application) {
                 val m = e.message
                 val who = m.senderUserId ?: m.peerUserId
                 if (!isGroupChat(who) && contacts.get(who) == null) refreshMembers()
-                if (m.kind == MsgKind.TEXT && !m.outgoing && openChat.value != m.peerUserId) notifier.show(m.peerUserId)
+                // a muted chat stays quiet, and so does an archived one: the message is there when its owner looks
+                if (m.kind == MsgKind.TEXT && !m.outgoing && openChat.value != m.peerUserId && chatPrefs.of(m.peerUserId).notifies(System.currentTimeMillis())) notifier.show(m.peerUserId)
                 if (m.kind == MsgKind.CALL && !m.outgoing) {
                     val record = CallRecord.parse(m.body)
                     if (record?.outcome == CallOutcome.MISSED) calls.notifier.missed(m.peerUserId, record.video)
@@ -399,13 +414,63 @@ class AppContainer(private val app: Application) {
 
     suspend fun markRead(peerUserId: String) {
         runtime?.engine?.markRead(peerUserId)
+        chatPrefs.markUnread(listOf(peerUserId), false)   // looking at a chat takes the "read it later" mark off
         notifier.cancel(peerUserId)
+    }
+
+    /** A group chat can be deleted from the phone only by someone who is no longer in the group — as in WhatsApp: leave first. */
+    suspend fun mayDeleteChat(chatId: String): Boolean {
+        val groupId = groupIdOf(chatId) ?: return true
+        return groups.group(groupId)?.has(selfId.orEmpty()) != true
     }
 
     suspend fun deleteChat(peerUserId: String) = runIn(scope) {   // in the app's scope: the screen asking for it closes at once
         val kept = messages.localFiles(peerUserId)
         messages.deleteChat(peerUserId)
+        chatPrefs.forget(peerUserId)
         withContext(Dispatchers.IO) { files.delete(kept) }   // only files in the app's own media folders are ever removed
+        notifier.cancel(peerUserId)
+    }
+
+    // ---- blocked people
+
+    /** From now on [userId] cannot write to or call this phone's owner, and neither sees the other online. */
+    suspend fun block(userId: String) = runIn(scope) {
+        chatPrefs.block(userId)
+        blockedIds.value = chatPrefs.blockedNow()
+        runtime?.engine?.setBlocked(blockedIds.value)
+        notifier.cancel(userId)
+    }
+
+    suspend fun unblock(userId: String) = runIn(scope) {
+        chatPrefs.unblock(userId)
+        blockedIds.value = chatPrefs.blockedNow()
+        runtime?.engine?.setBlocked(blockedIds.value)
+    }
+
+    /** The administrators a report about [userId] can go to: not that person, and not this phone's owner. */
+    suspend fun reportTargets(userId: String): List<ContactEntity> =
+        contacts.contacts().first().filter { it.isAdmin && !it.removed && it.userId != userId && it.userId != selfId }
+
+    /** What a report about [userId] would carry. */
+    suspend fun messagesToReport(userId: String): List<ChatMessage> = reportedMessages(messages.messages(userId).first())
+
+    /**
+     * Sends [text] — the report about [userId] — to the administrators, as a message like any other. With
+     * [alsoBlock] the person is blocked and the chat with them deleted. False if there was nobody to send it to.
+     */
+    suspend fun report(userId: String, text: String, alsoBlock: Boolean): Boolean = runIn(scope) {
+        val engine = runtime?.engine ?: return@runIn false
+        var sent = false
+        for (admin in reportTargets(userId)) if (sendOrRefuse { engine.sendText(admin.userId, text) }) sent = true
+        if (sent && alsoBlock) { block(userId); deleteChat(userId) }
+        sent
+    }
+
+    /** Empties a chat on this phone. The other side keeps its copy; the chat stays in the list. */
+    suspend fun clearChat(peerUserId: String, keepStarred: Boolean) = runIn(scope) {
+        val gone = messages.clearChat(peerUserId, keepStarred)
+        withContext(Dispatchers.IO) { files.delete(gone) }
         notifier.cancel(peerUserId)
     }
 

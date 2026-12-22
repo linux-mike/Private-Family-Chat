@@ -83,9 +83,16 @@ class Hub {
     /** Whether this person has the app open on a connected phone. */
     fun isOpen(userId: UUID): Boolean = connections.values.any { it.device.userId == userId && it.open }
 
-    /** Sends [frame] to every connection that asked about [about] and shares its own. */
-    suspend fun tellWatchers(about: UUID, frame: ServerFrame) {
-        connections.values.filter { it.shares && about in it.watching }.forEach { conn ->
+    /** Sends [frame] to every connection that asked about [about] and shares its own, but to none of [notTo]. */
+    suspend fun tellWatchers(about: UUID, frame: ServerFrame, notTo: Set<UUID> = emptySet()) {
+        connections.values.filter { it.shares && about in it.watching && it.device.userId !in notTo }.forEach { conn ->
+            conn.lock.withLock { if (conn.live) runCatching { conn.sendRaw(frame) } }
+        }
+    }
+
+    /** Sends [frame] to [watcher]'s connections, if they asked about [about] and share their own. */
+    suspend fun tellWatcher(watcher: UUID, about: UUID, frame: ServerFrame) {
+        connections.values.filter { it.device.userId == watcher && it.shares && about in it.watching }.forEach { conn ->
             conn.lock.withLock { if (conn.live) runCatching { conn.sendRaw(frame) } }
         }
     }

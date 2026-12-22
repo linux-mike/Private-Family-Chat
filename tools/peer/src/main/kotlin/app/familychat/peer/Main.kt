@@ -145,7 +145,7 @@ private suspend fun run(stateFile: File, echo: Boolean) {
                         MsgKind.CALL -> Unit
                         MsgKind.SECURITY_CODE_CHANGED -> println("[${name(m.peerUserId)}] (security code changed)")
                         MsgKind.GROUP_NOTE -> println("  (a group changed)")
-                        MsgKind.CHANGE, MsgKind.PIN_NOTE -> Unit   // never handed out as a message
+                        MsgKind.CHANGE, MsgKind.PIN_NOTE, MsgKind.CLEARED -> Unit   // never handed out as a message
                     }
                 }
                 is EngineEvent.StatusChanged -> println("  status ${e.messageId.take(8)} -> ${e.status}")

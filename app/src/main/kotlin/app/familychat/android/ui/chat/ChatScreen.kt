@@ -2,6 +2,10 @@
 
 package app.familychat.android.ui.chat
 
+import androidx.compose.material3.Checkbox
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.produceState
@@ -212,7 +216,14 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
     val name = group?.name ?: contact?.displayName ?: (if (isGroup) "" else unknown)
     val removed = contact?.removed == true
     val inGroup = group?.has(selfId) == true
-    val canSend = if (isGroup) inGroup else !removed
+    val blockedIds by c.blockedIds.collectAsStateWithLifecycle()
+    val isBlocked = !isGroup && peerUserId in blockedIds
+    val canSend = if (isGroup) inGroup else !removed && !isBlocked
+    var confirmBlock by remember { mutableStateOf(false) }
+    val admins = remember(people, peerUserId, selfId) { people.values.filter { it.isAdmin && !it.removed && it.userId != peerUserId && it.userId != selfId }.map { it.displayName } }
+    val canReport = !isGroup && admins.isNotEmpty()
+    // the administrators a report would go to; null: not asked for, empty: there is nobody
+    var reportTo by remember { mutableStateOf<List<String>?>(null) }
     val memberLine = remember(group, people) {
         group?.let { g ->
             val others = g.members.filter { it.userId != selfId }.map { people[it.userId]?.displayName ?: unknown }.sortedWith(String.CASE_INSENSITIVE_ORDER)
@@ -230,6 +241,7 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
     var scheduling by rememberSaveable { mutableStateOf(false) }
     var showWaiting by rememberSaveable { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var confirmClear by remember { mutableStateOf(false) }
     var resumed by remember { mutableStateOf(false) }
     var lastTypingSent by remember { mutableLongStateOf(0L) }
     val listState = rememberLazyListState()
@@ -426,12 +438,17 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
                         if (isGroup) {
                             DropdownMenuItem({ Text(stringResource(R.string.group_info)) }, { menu = false; onContact() })
                             DropdownMenuItem({ Text(stringResource(R.string.view_media)) }, { menu = false; onMedia() })
+                            DropdownMenuItem({ Text(stringResource(R.string.clear_chat)) }, { menu = false; confirmClear = true })
                             // as in WhatsApp: leave first, and only then can the group be deleted from this phone
                             if (inGroup) DropdownMenuItem({ Text(stringResource(R.string.group_exit)) }, { menu = false; confirmExit = true })
                             else if (group != null) DropdownMenuItem({ Text(stringResource(R.string.group_delete)) }, { menu = false; confirmDelete = true })
                         } else {
                             DropdownMenuItem({ Text(stringResource(R.string.contact_info)) }, { menu = false; onContact() })
+                            DropdownMenuItem({ Text(stringResource(R.string.clear_chat)) }, { menu = false; confirmClear = true })
                             DropdownMenuItem({ Text(stringResource(R.string.delete_chat)) }, { menu = false; confirmDelete = true })
+                            if (isBlocked) DropdownMenuItem({ Text(stringResource(R.string.unblock_contact)) }, { menu = false; scope.launch { c.unblock(peerUserId) } })
+                            else DropdownMenuItem({ Text(stringResource(R.string.block_contact)) }, { menu = false; confirmBlock = true })
+                            if (canReport) DropdownMenuItem({ Text(stringResource(R.string.report_contact)) }, { menu = false; reportTo = admins })
                         }
                     }
                 },
@@ -505,7 +522,7 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
                                 }
                                 MsgKind.SECURITY_CODE_CHANGED -> Notice(stringResource(R.string.notice_security_changed, name))
                                 MsgKind.PIN_NOTE -> Notice(pinNoteText(context, item.message, ::nameOf)) { show(item.message.body) }
-                                MsgKind.CHANGE -> Unit   // never stored for the screen
+                                MsgKind.CHANGE, MsgKind.CLEARED -> Unit   // never handed to the screen
                             }
                         }
                     }
@@ -528,6 +545,8 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
             } else if (removed) {
                 Text(stringResource(R.string.contact_removed_notice, name), Modifier.fillMaxWidth().padding(16.dp).navigationBarsPadding(),
                     textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else if (isBlocked) {
+                BlockedBar { scope.launch { c.unblock(peerUserId) } }
             } else {
                 val answered = replyTo
                 val changed = editing
@@ -645,6 +664,22 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
             onMove = { id, at -> scope.launch { c.scheduled.move(id, at) } },
             onDelete = { id -> scope.launch { c.scheduled.remove(id) } })
     }
+    if (confirmBlock) BlockDialog(name, onDismiss = { confirmBlock = false }) { confirmBlock = false; scope.launch { c.block(peerUserId) } }
+    reportTo?.let { to ->
+        ReportDialog(name, to.joinToString(), onDismiss = { reportTo = null }) { alsoBlock ->
+            reportTo = null
+            val resources = context.resources
+            scope.launch {
+                val sent = c.report(peerUserId, reportText(resources, name, c.messagesToReport(peerUserId)), alsoBlock)
+                Toast.makeText(context, if (sent) R.string.report_sent else R.string.report_failed, Toast.LENGTH_LONG).show()
+                if (sent && alsoBlock) onBack()
+            }
+        }
+    }
+    if (confirmClear) ClearChatDialog(onDismiss = { confirmClear = false }) { alsoStarred ->
+        confirmClear = false; picked = emptySet()
+        scope.launch { c.clearChat(peerUserId, keepStarred = !alsoStarred) }
+    }
     if (confirmDelete) {
         AlertDialog(onDismissRequest = { confirmDelete = false },
             text = { Text(if (isGroup) stringResource(R.string.group_delete_confirm, name) else stringResource(R.string.delete_chat_confirm)) },
@@ -690,4 +725,25 @@ private fun WallpaperPhoto(path: String) {
         Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop,
             colorFilter = ColorFilter.tint(if (dark) Color.Black.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.2f), BlendMode.SrcAtop))
     }
+}
+
+/** Asks before a chat is emptied, and whether starred messages go too (they stay unless that is ticked). */
+@Composable
+internal fun ClearChatDialog(onDismiss: () -> Unit, onClear: (alsoStarred: Boolean) -> Unit) {
+    var alsoStarred by remember { mutableStateOf(false) }
+    AlertDialog(onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.clear_chat)) },
+        text = {
+            Column {
+                Text(stringResource(R.string.clear_chat_body))
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(alsoStarred, role = Role.Checkbox) { alsoStarred = it }, verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(alsoStarred, onCheckedChange = null)
+                    Spacer(Modifier.width(12.dp))
+                    Text(stringResource(R.string.clear_chat_starred))
+                }
+            }
+        },
+        confirmButton = { TextButton({ onClear(alsoStarred) }) { Text(stringResource(R.string.clear_chat_action)) } },
+        dismissButton = { TextButton(onDismiss) { Text(stringResource(R.string.cancel)) } })
 }
