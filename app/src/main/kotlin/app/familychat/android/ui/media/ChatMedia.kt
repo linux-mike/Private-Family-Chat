@@ -38,6 +38,26 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.familychat.android.R
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import app.familychat.android.ui.chat.pickKey
+import app.familychat.android.ui.common.brandBarColors
+import app.familychat.android.ui.common.canSaveToGallery
 import app.familychat.android.ui.chat.Document
 import app.familychat.android.ui.chat.FileState
 import app.familychat.android.ui.chat.Visual
@@ -63,7 +83,16 @@ fun ChatMediaScreen(peerUserId: String, onBack: () -> Unit, onView: (ChatMessage
     val visual = remember(all) { all.orEmpty().filter { it.attachment?.kind == AttachmentKind.IMAGE || it.attachment?.kind == AttachmentKind.VIDEO } }
     val other = remember(all) { all.orEmpty().filter { it.attachment?.kind == AttachmentKind.FILE || it.attachment?.kind == AttachmentKind.VOICE } }
 
+    // Picked by a long press: several can be saved in one go.
+    var picked by rememberSaveable { mutableStateOf(emptySet<String>()) }
+    val saveAll = rememberSaveAllAction()
+    val shownNow = if (tab == 0) visual else other
+    val chosen = remember(shownNow, picked) { shownNow.filter { it.pickKey() in picked } }
+    BackHandler(picked.isNotEmpty()) { picked = emptySet() }
+    fun toggle(m: ChatMessage) { val k = m.pickKey(); picked = if (k in picked) picked - k else picked + k }
+
     fun tap(m: ChatMessage) {
+        if (picked.isNotEmpty()) return toggle(m)
         val a = m.attachment ?: return
         val path = m.filePath()
         when {
@@ -74,11 +103,27 @@ fun ChatMediaScreen(peerUserId: String, onBack: () -> Unit, onView: (ChatMessage
         }
     }
 
-    Scaffold(topBar = { BackTopBar(stringResource(R.string.media_and_files), onBack) }) { pad ->
+    Scaffold(topBar = {
+        if (picked.isEmpty()) BackTopBar(stringResource(R.string.media_and_files), onBack)
+        else {
+            val count = stringResource(R.string.selected_count, chosen.size)
+            TopAppBar(
+                title = { Text(chosen.size.toString(), Modifier.semantics { contentDescription = count }) },
+                navigationIcon = { IconButton(onClick = { picked = emptySet() }) { Icon(Icons.Filled.Close, stringResource(R.string.action_close_selection)) } },
+                actions = {
+                    IconButton(onClick = { picked = shownNow.map { it.pickKey() }.toSet() }) { Icon(Icons.Filled.SelectAll, stringResource(R.string.select_all)) }
+                    if (canSaveToGallery && chosen.any { it.filePath() != null }) IconButton(onClick = { val list = chosen; picked = emptySet(); saveAll(list) }) {
+                        Icon(Icons.Filled.Download, stringResource(R.string.save_all))
+                    }
+                },
+                colors = brandBarColors(),
+            )
+        }
+    }) { pad ->
         Column(Modifier.fillMaxSize().padding(pad)) {
             PrimaryTabRow(selectedTabIndex = tab) {
-                Tab(tab == 0, { tab = 0 }, text = { Text(stringResource(R.string.media_tab_photos)) })
-                Tab(tab == 1, { tab = 1 }, text = { Text(stringResource(R.string.media_tab_files)) })
+                Tab(tab == 0, { tab = 0; picked = emptySet() }, text = { Text(stringResource(R.string.media_tab_photos)) })
+                Tab(tab == 1, { tab = 1; picked = emptySet() }, text = { Text(stringResource(R.string.media_tab_files)) })
             }
             val shown = if (tab == 0) visual else other
             when {
@@ -89,13 +134,22 @@ fun ChatMediaScreen(peerUserId: String, onBack: () -> Unit, onView: (ChatMessage
                 tab == 0 -> LazyVerticalGrid(GridCells.Fixed(3), Modifier.fillMaxSize(), contentPadding = PaddingValues(2.dp),
                     horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     items(visual, key = { it.id + it.outgoing }) { m ->
-                        Visual(m, m.attachment!!, Modifier.fillMaxWidth().clickable { tap(m) }, square = true, maxPx = 320)
+                        val isPicked = m.pickKey() in picked
+                        Box(Modifier.fillMaxWidth().semantics { selected = isPicked }.combinedClickable(onClick = { tap(m) }, onLongClick = { toggle(m) })) {
+                            Visual(m, m.attachment!!, Modifier.fillMaxWidth(), square = true, maxPx = 320)
+                            if (isPicked) Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.45f)), contentAlignment = Alignment.Center) {
+                                Icon(Icons.Filled.CheckCircle, null, tint = Color.White, modifier = Modifier.size(32.dp))
+                            }
+                        }
                     }
                 }
                 else -> LazyColumn(Modifier.fillMaxSize()) {
                     items(other, key = { it.id + it.outgoing }) { m ->
                         val a = m.attachment!!
-                        Row(Modifier.fillMaxWidth().clickable { tap(m) }.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        val isPicked = m.pickKey() in picked
+                        Row(Modifier.fillMaxWidth().semantics { selected = isPicked }
+                            .background(if (isPicked) MaterialTheme.colorScheme.primary.copy(alpha = 0.25f) else Color.Transparent)
+                            .combinedClickable(onClick = { tap(m) }, onLongClick = { toggle(m) }).padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                             val fg = MaterialTheme.colorScheme.onSurface
                             if (a.kind == AttachmentKind.VOICE) Voice(m, a, fg, Modifier.weight(1f)) else Document(m, a, fg, Modifier.weight(1f))
                             Text(formatListTime(m.shownAt()), Modifier.padding(start = 12.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)

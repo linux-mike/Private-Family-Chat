@@ -1,5 +1,9 @@
 package app.familychat.android.ui.media
 
+import androidx.compose.ui.platform.LocalResources
+import app.familychat.android.ui.common.saveAllToGallery
+import app.familychat.core.media.SaveOutcome
+import app.familychat.core.msg.ChatMessage
 import android.content.ActivityNotFoundException
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -50,6 +54,29 @@ fun rememberSaveAction(): (MessageAttachment) -> Unit {
         } else {
             pending = path
             try { saveAs.launch(saveName(att)) } catch (e: ActivityNotFoundException) { pending = null; report(false, R.string.saved) }
+        }
+    }
+}
+
+/**
+ * Saves the files of several messages in one go: photos and videos to the gallery, other files to Downloads; says
+ * afterwards how many it were. Goes on if the screen is left meanwhile.
+ */
+@Composable
+fun rememberSaveAllAction(): (List<ChatMessage>) -> Unit {
+    val c = container()
+    val context = LocalContext.current
+    val resources = LocalResources.current
+    return action@{ messages ->
+        if (!canSaveToGallery || messages.isEmpty()) return@action
+        c.scope.launch {
+            val count = withContext(Dispatchers.IO) { saveAllToGallery(context, messages) }
+            val text = when (count.outcome) {
+                SaveOutcome.ALL -> resources.getQuantityString(R.plurals.saved_several, count.saved, count.saved)
+                SaveOutcome.SOME -> resources.getString(if (count.notHere > 0 && count.failed == 0) R.string.saved_some_not_loaded else R.string.saved_some, count.saved, count.asked)
+                SaveOutcome.NONE -> resources.getString(if (count.notHere > 0 && count.failed == 0) R.string.saved_none_not_loaded else R.string.save_failed)
+            }
+            withContext(Dispatchers.Main) { Toast.makeText(context, text, Toast.LENGTH_LONG).show() }
         }
     }
 }

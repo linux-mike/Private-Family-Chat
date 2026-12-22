@@ -623,4 +623,13 @@
     <string name="note_send">Send video note</string>
     <string name="record_switch_note">Switch to video notes</string>
     <string name="record_switch_voice">Switch to voice messages</string>
+    <string name="viewer_position">%1$d of %2$d</string>
+    <string name="save_all">Save to the phone</string>
+    <plurals name="saved_several">
+        <item quantity="one">%d file saved to your phone</item>
+        <item quantity="other">%d files saved to your phone</item>
+    </plurals>
+    <string name="saved_some">%1$d of %2$d saved. The others could not be saved.</string>
+    <string name="saved_some_not_loaded">%1$d of %2$d saved. The others are not loaded onto this phone yet.</string>
+    <string name="saved_none_not_loaded">Nothing saved: these files are not loaded onto this phone yet.</string>
 </resources>

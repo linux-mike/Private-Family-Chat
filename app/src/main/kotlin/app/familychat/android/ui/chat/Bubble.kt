@@ -124,6 +124,8 @@ data class SelectionActions(
     val info: Boolean = false,
     /** Pin the one picked message to the top of the chat for everyone, or take its pin off. */
     val pin: Boolean = false, val unpin: Boolean = false,
+    /** Several are picked and at least one carries a file that is on this phone: those can be saved in one go. */
+    val saveAll: Boolean = false,
 )
 
 /**
@@ -147,6 +149,7 @@ fun selectionActions(selected: List<ChatMessage>, now: Long, editWindowMs: Long,
         info = one != null && one.outgoing,
         pin = canSend && one != null && !one.pinned(now),
         unpin = canSend && one != null && one.pinned(now),
+        saveAll = live && selected.size > 1 && selected.any { it.filePath() != null },
     )
 }
 

@@ -12,6 +12,8 @@ import android.provider.MediaStore
 import androidx.annotation.RequiresApi
 import androidx.core.content.FileProvider
 import app.familychat.android.R
+import app.familychat.android.ui.chat.filePath
+import app.familychat.core.media.SaveCount
 import app.familychat.core.msg.ChatMessage
 import app.familychat.core.msg.MessageAttachment
 import app.familychat.core.util.formatDuration
@@ -55,16 +57,26 @@ fun saveName(att: MessageAttachment): String = att.fileName ?: ("FamilyChat_" + 
     else -> ""
 })
 
-/** Copies a photo or video into the phone's gallery (Pictures or Movies, folder "Family Chat"). Call off the main thread. */
+/**
+ * Copies a photo or video into the phone's gallery (Pictures or Movies, folder "Family Chat"); any other file goes
+ * to Downloads, folder "Family Chat". [takenAt]: when it was sent; older Android versions sort it by that in the
+ * gallery, newer ones decide the date by themselves from the file.
+ * Call off the main thread.
+ */
 @RequiresApi(29)
-fun saveToGallery(context: Context, path: String, att: MessageAttachment): Boolean {
+fun saveToGallery(context: Context, path: String, att: MessageAttachment, takenAt: Long? = null, name: String = saveName(att.copy(fileName = null))): Boolean {
     val video = att.kind == AttachmentKind.VIDEO
-    val collection = if (video) MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-    else MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+    val picture = att.kind == AttachmentKind.IMAGE
+    val collection = when {
+        video -> MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        picture -> MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        else -> MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+    }
     val values = ContentValues().apply {
-        put(MediaStore.MediaColumns.DISPLAY_NAME, saveName(att.copy(fileName = null)))
+        put(MediaStore.MediaColumns.DISPLAY_NAME, name)
         put(MediaStore.MediaColumns.MIME_TYPE, att.mime)
-        put(MediaStore.MediaColumns.RELATIVE_PATH, (if (video) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES) + "/Family Chat")
+        put(MediaStore.MediaColumns.RELATIVE_PATH, (if (video) Environment.DIRECTORY_MOVIES else if (picture) Environment.DIRECTORY_PICTURES else Environment.DIRECTORY_DOWNLOADS) + "/Family Chat")
+        if (takenAt != null && (video || picture)) put(MediaStore.MediaColumns.DATE_TAKEN, takenAt)
         put(MediaStore.MediaColumns.IS_PENDING, 1)
     }
     val resolver = context.contentResolver
@@ -88,6 +100,27 @@ fun saveTo(context: Context, path: String, target: Uri): Boolean = try {
 }
 
 val canSaveToGallery: Boolean get() = Build.VERSION.SDK_INT >= 29
+
+/**
+ * Saves the files of all of [messages] that are on this phone: photos and videos to the gallery, documents and
+ * voice messages to Downloads, each under a name of its own. Call off the main thread.
+ */
+@RequiresApi(29)
+fun saveAllToGallery(context: Context, messages: List<ChatMessage>): SaveCount {
+    var saved = 0; var failed = 0; var notHere = 0
+    val at = stamp()
+    messages.forEachIndexed { i, m ->
+        val att = m.attachment ?: return@forEachIndexed
+        val path = m.filePath()
+        if (m.deleted || path == null) { notHere++; return@forEachIndexed }
+        val plain = saveName(att.copy(fileName = null))
+        val ending = plain.substringAfterLast('.', "").let { if (it.isEmpty()) "" else ".$it" }
+        // a document keeps the name it came with; everything else is numbered, so that no two share a name
+        val name = att.fileName ?: "FamilyChat_${at}_${i + 1}$ending"
+        if (saveToGallery(context, path, att, takenAt = m.sentAt, name = name)) saved++ else failed++
+    }
+    return SaveCount(saved, failed, notHere)
+}
 
 /** What the chat list and a notification say about a message: its text, or what kind of file it carries. */
 fun previewText(context: Context, m: ChatMessage): String {

@@ -141,7 +141,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.familychat.android.R
 import app.familychat.android.ui.common.openFile
 import app.familychat.android.ui.common.shareFile
+import androidx.compose.material.icons.filled.Download
+import app.familychat.android.ui.common.canSaveToGallery
 import app.familychat.android.ui.media.rememberSaveAction
+import app.familychat.android.ui.media.rememberSaveAllAction
 import app.familychat.protocol.AttachmentKind
 import app.familychat.android.ui.common.Avatar
 import app.familychat.android.ui.common.brandBarColors
@@ -185,7 +188,8 @@ fun StatusTick(status: MsgStatus, onBubble: Boolean, modifier: Modifier = Modifi
     }
 }
 
-private fun ChatMessage.pickKey(): String = (if (outgoing) "o" else "i") + id
+/** Names one message of a chat: an id alone does not, a sent and a received one may share it. */
+fun ChatMessage.pickKey(): String = (if (outgoing) "o" else "i") + id
 
 @Composable
 fun ChatScreen(peerUserId: String, onBack: () -> Unit, onContact: () -> Unit, onMedia: () -> Unit, onView: (ChatMessage) -> Unit, onOpenChat: (String) -> Unit = {},
@@ -251,6 +255,7 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
     var lastTypingSent by remember { mutableLongStateOf(0L) }
     val listState = rememberLazyListState()
     val save = rememberSaveAction()
+    val saveAll = rememberSaveAllAction()
     LaunchedEffect(Unit) { c.notices.collect { Toast.makeText(context, it, Toast.LENGTH_LONG).show() } }
 
     // ---- picking messages, and what is being answered or edited
@@ -416,6 +421,9 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
                         if (actions.reply && one != null) IconButton(onClick = { stopEditing(); replyKey = one.pickKey(); unpick() }) { Icon(Icons.AutoMirrored.Filled.Reply, stringResource(R.string.action_reply)) }
                         if (actions.star || actions.unstar) IconButton(onClick = { val list = selected; val on = actions.star; unpick(); scope.launch { c.star(peerUserId, list, on) } }) {
                             if (actions.star) Icon(Icons.Filled.Star, stringResource(R.string.action_star)) else Icon(Icons.Filled.StarBorder, stringResource(R.string.action_unstar))
+                        }
+                        if (actions.saveAll && canSaveToGallery) IconButton(onClick = { val list = selected; unpick(); saveAll(list) }) {
+                            Icon(Icons.Filled.Download, stringResource(R.string.save_all))
                         }
                         IconButton(onClick = { askDelete = true }) { Icon(Icons.Filled.Delete, stringResource(R.string.delete)) }
                         if (actions.copy) IconButton(onClick = { copyToClipboard(context, copyText(selected)); Toast.makeText(context, R.string.copied, Toast.LENGTH_SHORT).show(); unpick() }) {
