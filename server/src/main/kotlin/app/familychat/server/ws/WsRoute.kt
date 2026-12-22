@@ -1,5 +1,7 @@
 package app.familychat.server.ws
 
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import app.familychat.protocol.ClientFrame
 import app.familychat.protocol.MAX_CIPHERTEXT_BYTES
 import app.familychat.protocol.ServerFrame
@@ -58,12 +60,16 @@ fun Route.wsRoute(deps: Deps) {
                         val to = runCatching { UUID.fromString(parsed.toUserId) }.getOrNull() ?: continue
                         deps.hub.deliver(to, 1, ServerFrame.Typing(device.userId.toString(), parsed.typing))
                     }
+                    is ClientFrame.Presence -> deps.presence.report(conn, parsed)
+                    is ClientFrame.Watch -> deps.presence.watch(conn, parsed)
                 }
             }
         } catch (e: IOException) {
             // the phone stopped reading and was dropped; what it has not acknowledged stays stored for its next connect
         } finally {
             deps.hub.detach(conn)
+            // not cut short by the connection's own end: this is when its owner was last seen
+            withContext(NonCancellable) { runCatching { deps.presence.left(conn) } }
         }
     }
 }

@@ -2,6 +2,13 @@
 
 package app.familychat.android.ui.chat
 
+import androidx.compose.material.icons.filled.PushPin
+import app.familychat.core.msg.pinned
+import androidx.compose.foundation.Image
+import androidx.compose.ui.layout.ContentScale
+import app.familychat.android.ui.common.container
+import app.familychat.core.msg.shownPreview
+import app.familychat.protocol.LinkPreview
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.input.pointer.pointerInput
@@ -115,6 +122,8 @@ data class SelectionActions(
     val edit: Boolean, val deleteForEveryone: Boolean, val save: Boolean,
     /** "Message info": how far one's own message got. */
     val info: Boolean = false,
+    /** Pin the one picked message to the top of the chat for everyone, or take its pin off. */
+    val pin: Boolean = false, val unpin: Boolean = false,
 )
 
 /**
@@ -135,6 +144,8 @@ fun selectionActions(selected: List<ChatMessage>, now: Long, editWindowMs: Long,
         deleteForEveryone = canSend && live && selected.all { it.outgoing && now - it.sentAt <= deleteWindowMs },
         save = one?.filePath() != null,
         info = one != null && one.outgoing,
+        pin = canSend && one != null && !one.pinned(now),
+        unpin = canSend && one != null && one.pinned(now),
     )
 }
 
@@ -214,6 +225,10 @@ internal fun Bubble(
                     QuoteBlock(quote, m.outgoing && !failed, nameOf(quote.sender), onQuote, Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 4.dp))
                 }
                 if (att != null && !m.deleted) AttachmentBody(m, fg, Modifier.padding(bottom = if (m.body.isEmpty()) 0.dp else 4.dp))
+                val link = remember(m.body, m.preview, m.deleted) { m.shownPreview() }
+                if (link != null) LinkCard(link, m.outgoing && !failed, Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 4.dp),
+                    onClick = { if (linksOpen) { try { opener.openUri(link.url) } catch (e: Exception) { /* nothing on this phone opens it */ } } else onTap() },
+                    onLongClick = onLongPress)
 
                 val meta: @Composable () -> Unit = { Meta(m, quiet, if (failed) (if (att?.failure != null) failureText(att) else stringResource(R.string.status_failed)) else null) }
                 when {
@@ -241,6 +256,7 @@ internal fun Bubble(
 @Composable
 private fun Meta(m: ChatMessage, color: Color, failure: String?) {
     Row(verticalAlignment = Alignment.CenterVertically) {
+        if (m.pinned(System.currentTimeMillis())) { Icon(Icons.Filled.PushPin, stringResource(R.string.pinned), Modifier.size(12.dp), tint = color); Spacer(Modifier.width(3.dp)) }
         if (m.starred && !m.deleted) { Icon(Icons.Filled.Star, stringResource(R.string.starred), Modifier.size(12.dp), tint = color); Spacer(Modifier.width(3.dp)) }
         if (m.editedAt != null && !m.deleted) { Text(stringResource(R.string.edited), color = color, style = MaterialTheme.typography.labelSmall); Spacer(Modifier.width(4.dp)) }
         Text(failure ?: formatTime(m.shownAt()), color = color, style = MaterialTheme.typography.labelSmall, maxLines = 1)
@@ -340,6 +356,29 @@ private fun QuoteBlock(q: Quote, onOutgoing: Boolean, name: String, onClick: () 
     }
 }
 
+/**
+ * What the web address in a message leads to, as its sender's phone found it: a small picture, the page's title, a
+ * line of what it says, and the site. Nothing is fetched to show it.
+ */
+@Composable
+fun LinkCard(p: LinkPreview, onOutgoing: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit, onLongClick: (() -> Unit)? = null, trailing: (@Composable () -> Unit)? = null) {
+    val colors = FamilyChatTheme.chatColors
+    val words = if (onOutgoing) colors.onOutgoingBubble else MaterialTheme.colorScheme.onSurface
+    val quiet = if (onOutgoing) colors.onOutgoingBubble.copy(alpha = 0.75f) else MaterialTheme.colorScheme.onSurfaceVariant
+    val c = container()
+    val picture = remember(p.image) { p.image?.let { c.preview(it) } }
+    Row(modifier.height(IntrinsicSize.Min).clip(RoundedCornerShape(10.dp)).background(if (onOutgoing) colors.quoteOnOutgoing else colors.quoteOnIncoming)
+        .combinedClickable(role = Role.Button, onClick = onClick, onLongClick = onLongClick), verticalAlignment = Alignment.CenterVertically) {
+        if (picture != null) Image(picture, null, Modifier.size(64.dp), contentScale = ContentScale.Crop)
+        Column(Modifier.weight(1f).padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 7.dp)) {
+            Text(p.title, color = words, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (p.description.isNotBlank()) Text(p.description, color = quiet, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(previewHost(p.url), color = quiet, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        trailing?.invoke()
+    }
+}
+
 /** The reactions to a message, tucked under its lower edge. A tap shows who reacted. */
 @Composable
 private fun ReactionPill(chips: List<Pair<String, Int>>, total: Int, onClick: () -> Unit) {
@@ -413,3 +452,6 @@ fun ReplyBar(title: String, text: String, editing: Boolean, onClose: () -> Unit,
         IconButton(onClick = onClose) { Icon(Icons.Filled.Close, stringResource(R.string.cancel), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
     }
 }
+
+/** Where a preview leads, as its address says it: what a page calls itself is not shown in this place, since any page can call itself anything. */
+internal fun previewHost(url: String): String = url.substringAfter("://").substringBefore('/').substringBefore('?').substringBefore('#').substringAfterLast('@').removePrefix("www.")

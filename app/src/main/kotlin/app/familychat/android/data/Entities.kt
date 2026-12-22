@@ -113,6 +113,11 @@ data class MessageEntity(
     /** When this phone learned that an outgoing message arrived, and that it was read (schema version 6). */
     val deliveredAt: Long? = null,
     val readAt: Long? = null,
+    /** What a web address in the words leads to (schema version 8), as JSON. */
+    val preview: String? = null,
+    /** Pinned to the top of the chat until then, and when that was decided (schema version 9). */
+    val pinnedUntil: Long? = null,
+    val pinnedAt: Long? = null,
     /** Who reacted with what, as a JSON object (user id → emoji); null for none. */
     val reactions: String? = null,
 )
@@ -145,6 +150,21 @@ data class DeliveryEntity(val messageId: String, val userId: String, val status:
 /** What someone has written in a chat but not sent yet (schema version 6). */
 @Entity(tableName = "drafts")
 data class DraftEntity(@PrimaryKey val peerUserId: String, val text: String, val updatedAt: Long)
+
+/**
+ * A message written now that is to go out at [sendAt] (schema version 7). It exists on this phone only until then;
+ * when it goes out, the message is sent under the same [id]. [failed]: it could not be handed over when its time
+ * came (the chat no longer takes messages) and waits for the person to decide.
+ */
+@Entity(tableName = "scheduled", indices = [Index("sendAt")])
+data class ScheduledEntity(
+    @PrimaryKey val id: String,
+    val peerUserId: String,
+    val body: String,
+    val sendAt: Long,
+    val createdAt: Long,
+    @ColumnInfo(defaultValue = "0") val failed: Boolean = false,
+)
 
 /** A delivered/read receipt that still has to be sent. [messageIds] is a JSON array of strings. */
 @Entity(tableName = "receipts")

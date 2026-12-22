@@ -54,10 +54,11 @@ data class Attachment(
         val MIME = Regex("[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+")
         const val MAX_DIMENSION = 20_000
         const val MAX_DURATION_MS = 24L * 3600 * 1000
-        /** Decoded length, or -1 if the text is not base64. */
-        fun decodedSize(b: B64): Int = try { b.unb64().size } catch (e: IllegalArgumentException) { -1 }
     }
 }
+
+/** Decoded length, or -1 if the text is not base64. */
+private fun decodedSize(b: B64): Int = try { b.unb64().size } catch (e: IllegalArgumentException) { -1 }
 
 /** How much of a message is quoted above a reply to it. */
 const val MAX_QUOTE_CHARS = 280
@@ -70,6 +71,28 @@ const val MAX_QUOTE_CHARS = 280
     fun sanitized(): Quote? {
         if (id.isEmpty() || id.length > 64 || sender.isEmpty() || sender.length > 64) return null
         return copy(text = text.take(MAX_QUOTE_CHARS), media = media?.takeIf { it.length <= 24 })
+    }
+}
+
+/** The longest a message stays pinned. */
+const val MAX_PIN_MS = 31L * 24 * 3600 * 1000
+
+const val MAX_PREVIEW_TITLE = 120
+const val MAX_PREVIEW_DESCRIPTION = 200
+const val MAX_PREVIEW_SITE = 60
+const val MAX_PREVIEW_URL = 2000
+
+/**
+ * What a web address in a message leads to — as the SENDER's phone found it when the message was written: the
+ * phones that receive it show this and fetch nothing themselves. [url] is that address as it stands in the message,
+ * [image] a small picture. All of it was written by the sender: take only what [sanitized] leaves.
+ */
+@Serializable data class LinkPreview(val url: String, val title: String, val description: String = "", val site: String = "", val image: B64? = null) {
+    fun sanitized(): LinkPreview? {
+        val web = url.startsWith("https://", ignoreCase = true) || url.startsWith("http://", ignoreCase = true)
+        if (!web || url.length > MAX_PREVIEW_URL || title.isBlank()) return null
+        return copy(title = title.trim().take(MAX_PREVIEW_TITLE), description = description.trim().take(MAX_PREVIEW_DESCRIPTION), site = site.trim().take(MAX_PREVIEW_SITE),
+            image = image?.takeIf { decodedSize(it) in 1..MAX_PREVIEW_BYTES })
     }
 }
 
@@ -101,11 +124,14 @@ sealed interface Content {
                     /** The message this one answers. Older apps do not know it and show a plain message. */
                     val replyTo: Quote? = null,
                     /** Passed on from another chat, not written by the sender. */
-                    val forwarded: Boolean = false) : Content
+                    val forwarded: Boolean = false,
+                    /** What a web address in [body] leads to. Older apps do not know it and show the address alone. */
+                    val preview: LinkPreview? = null) : Content
 
     /**
      * Something happens to a message that was sent before: someone reacts to it ([value] is the emoji, empty takes
-     * the reaction back), its writer edits it ([value] is the new text) or deletes it for everyone.
+     * the reaction back), its writer edits it ([value] is the new text) or deletes it for everyone, or someone pins
+     * it to the top of the chat ([value] is until when, in milliseconds; empty takes the pin off).
      * [kind] is a word, not a fixed list, so that a later version can add kinds: see [sanitized].
      */
     @Serializable @SerialName("change")
@@ -120,13 +146,19 @@ sealed interface Content {
                 REACT -> takeIf { value.length <= MAX_REACTION_CHARS }
                 EDIT -> this
                 DELETE -> copy(value = "")
+                PIN -> takeIf { value.isEmpty() || untilOf(value)?.let { it > sentAt && it - sentAt <= MAX_PIN_MS } == true }
                 else -> null
             }
         }
+        /** For a [PIN] that passed [sanitized]: until when the message stays pinned, or null if this takes the pin off. */
+        fun pinUntil(): Long? = if (kind == PIN) untilOf(value) else null
+        private fun untilOf(v: String): Long? = v.takeIf { it.length in 1..15 && it.all { ch -> ch in '0'..'9' } }?.toLong()
         companion object {
             const val REACT = "react"
             const val EDIT = "edit"
             const val DELETE = "delete"
+            /** Since 0.7.2. Older versions do not know it and leave it aside. */
+            const val PIN = "pin"
             /** One emoji; some are many characters long (a family of four, a flag). */
             const val MAX_REACTION_CHARS = 32
             private val GROUP = Regex("[0-9a-fA-F-]{36}")

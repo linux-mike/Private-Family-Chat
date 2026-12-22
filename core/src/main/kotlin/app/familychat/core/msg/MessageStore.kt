@@ -23,6 +23,8 @@ interface MessageStore {
     suspend fun updateAttachment(peerUserId: String, outgoing: Boolean, id: String, change: (MessageAttachment) -> MessageAttachment): Boolean
     /** Incoming messages whose file is not on this phone yet and has not finally failed, oldest first. */
     suspend fun incompleteDownloads(): List<ChatMessage>
+    /** The messages of a chat that carry a pin, also one that has run out. */
+    suspend fun pinned(peerUserId: String): List<ChatMessage>
     /** Applies the status only if ticks move forward (see [outgoingStatusMayReplace]); true if it changed. */
     suspend fun setOutgoingStatus(id: String, status: MsgStatus): Boolean
     /** Outgoing messages (texts, group changes, changes to messages) still PENDING, oldest first. */
@@ -94,6 +96,7 @@ class InMemoryMessageStore : MessageStore {
         messages[i] = messages[i].copy(attachment = change(att)); true
     }
 
+    override suspend fun pinned(peerUserId: String): List<ChatMessage> = lock.withLock { messages.filter { it.peerUserId == peerUserId && it.pinnedUntil != null } }
     override suspend fun incompleteDownloads(): List<ChatMessage> = lock.withLock {
         messages.filter { m -> !m.outgoing && m.attachment?.let { it.localPath == null && it.transfer != TransferState.FAILED && it.transfer != TransferState.DONE } == true }
     }

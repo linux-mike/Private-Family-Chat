@@ -12,6 +12,8 @@ postgres = "42.7.15"
 logback = "1.6.10"
 junit = "6.1.3"
 testcontainers = "1.21.4"
+embeddedPostgres = "2.2.3"
+embeddedPostgresBinaries = "17.12.0"
 shadow = "9.6.1"
 composeBom = "2026.12.00"
 activityCompose = "1.13.1"
@@ -53,6 +55,8 @@ junit-jupiter = { module = "org.junit.jupiter:junit-jupiter" }
 junit-launcher = { module = "org.junit.platform:junit-platform-launcher" }
 kotlin-test = { module = "org.jetbrains.kotlin:kotlin-test", version.ref = "kotlin" }
 testcontainers-postgres = { module = "org.testcontainers:postgresql", version.ref = "testcontainers" }
+embedded-postgres = { module = "io.zonky.test:embedded-postgres", version.ref = "embeddedPostgres" }
+embedded-postgres-binaries = { module = "io.zonky.test.postgres:embedded-postgres-binaries-bom", version.ref = "embeddedPostgresBinaries" }
 compose-bom = { module = "androidx.compose:compose-bom", version.ref = "composeBom" }
 compose-ui = { module = "androidx.compose.ui:ui" }
 compose-ui-tooling-preview = { module = "androidx.compose.ui:ui-tooling-preview" }

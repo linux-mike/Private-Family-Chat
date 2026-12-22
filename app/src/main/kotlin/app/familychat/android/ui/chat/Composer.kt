@@ -104,7 +104,7 @@ import java.io.File
  */
 @Composable
 fun Composer(peerUserId: String, draft: String, onDraftChange: (String) -> Unit, onSend: () -> Unit, takeCaption: () -> String,
-             takeReply: () -> Quote? = { null }, editing: Boolean = false, above: (@Composable () -> Unit)? = null) {
+             takeReply: () -> Quote? = { null }, editing: Boolean = false, onLater: (() -> Unit)? = null, above: (@Composable () -> Unit)? = null) {
     val c = container()
     val colors = FamilyChatTheme.chatColors
     val reply by rememberUpdatedState(takeReply)
@@ -303,9 +303,7 @@ fun Composer(peerUserId: String, draft: String, onDraftChange: (String) -> Unit,
                     colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.secondary, contentColor = MaterialTheme.colorScheme.onSecondary),
                 ) { Icon(Icons.Filled.Check, stringResource(R.string.edit_done)) }
             } else if (draft.isNotBlank() && !recording) {
-                FilledIconButton(onClick = onSend, modifier = Modifier.size(52.dp),
-                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.secondary, contentColor = MaterialTheme.colorScheme.onSecondary),
-                ) { Icon(Icons.AutoMirrored.Filled.Send, stringResource(R.string.send)) }
+                SendButton(onSend, onLater)
             } else {
                 val label = stringResource(R.string.record_voice)
                 Box(contentAlignment = Alignment.Center) {

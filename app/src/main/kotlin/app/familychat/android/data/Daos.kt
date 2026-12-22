@@ -173,6 +173,9 @@ abstract class MessageDao {
     )
     abstract suspend fun incompleteDownloads(): List<MessageEntity>
 
+    @Query("SELECT * FROM messages WHERE peerUserId = :peerUserId AND pinnedUntil IS NOT NULL AND kind = 'TEXT'")
+    abstract suspend fun pinned(peerUserId: String): List<MessageEntity>
+
     /** The chat's messages that carry a file, newest first. */
     @Query("SELECT * FROM messages WHERE peerUserId = :peerUserId AND attKind IS NOT NULL AND kind = 'TEXT' ORDER BY localOrder DESC")
     abstract fun mediaFlow(peerUserId: String): Flow<List<MessageEntity>>
@@ -267,6 +270,37 @@ abstract class MessageDao {
         when (status) { "DELIVERED" -> noteDeliveredTo(messageId, userId, at); "READ" -> noteReadBy(messageId, userId, at) }
         return true
     }
+
+    // ---- messages set for a later time
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    abstract suspend fun putScheduled(message: ScheduledEntity)
+
+    @Query("SELECT * FROM scheduled WHERE id = :id")
+    abstract suspend fun scheduled(id: String): ScheduledEntity?
+
+    @Query("SELECT * FROM scheduled WHERE peerUserId = :peerUserId ORDER BY sendAt, createdAt")
+    abstract fun scheduledFlow(peerUserId: String): Flow<List<ScheduledEntity>>
+
+    /** Those whose time has come, the one waiting longest first. */
+    @Query("SELECT * FROM scheduled WHERE failed = 0 AND sendAt <= :now ORDER BY sendAt, createdAt")
+    abstract suspend fun dueScheduled(now: Long): List<ScheduledEntity>
+
+    /** When the next one is due; null while none waits. */
+    @Query("SELECT MIN(sendAt) FROM scheduled WHERE failed = 0")
+    abstract fun nextScheduledFlow(): Flow<Long?>
+
+    @Query("UPDATE scheduled SET failed = 1 WHERE id = :id")
+    abstract suspend fun failScheduled(id: String)
+
+    @Query("UPDATE scheduled SET sendAt = :sendAt, failed = 0 WHERE id = :id")
+    abstract suspend fun moveScheduled(id: String, sendAt: Long): Int
+
+    @Query("DELETE FROM scheduled WHERE id = :id")
+    abstract suspend fun deleteScheduled(id: String): Int
+
+    @Query("DELETE FROM scheduled WHERE peerUserId = :peerUserId")
+    protected abstract suspend fun deleteScheduledOfChat(peerUserId: String)
 
     // ---- drafts
 
@@ -371,6 +405,7 @@ abstract class MessageDao {
         deleteChatDeliveries(peerUserId)
         deleteMessages(peerUserId)
         deleteDraft(peerUserId)
+        deleteScheduledOfChat(peerUserId)
         deleteRemovedContact(peerUserId)
         forgetGroupOfChat(peerUserId)
         deleteGroupMembersOfChat(peerUserId)

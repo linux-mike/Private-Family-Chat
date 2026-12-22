@@ -38,6 +38,8 @@ code with the app download, updates from your own server, member administration.
   plugin, **nginx** and **certbot**, and SSH access to it as a user who may run Docker.
 - A **web address** for it that you control, for example `chat.example.com`.
 - A PC to build on: **JDK 21**, the **Android SDK**, **Docker** (the tests start a throw-away database), `rsync`.
+  Without Docker on the PC, run the tests with `FC_TEST_DB=embedded ./gradlew build`: the same database then runs
+  as an ordinary process.
 - Android phones with Android 8.0 or newer.
 
 `chat.example.com` below always stands for your own address.

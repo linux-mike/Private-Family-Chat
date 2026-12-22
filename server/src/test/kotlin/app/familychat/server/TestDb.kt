@@ -7,9 +7,23 @@ import app.familychat.protocol.b64
 import org.testcontainers.containers.PostgreSQLContainer
 import kotlin.random.Random
 
-/** One Postgres container for the whole test JVM; each test gets an empty, migrated schema. */
+/** Where the tests' Postgres is reached. */
+class TestPg(val jdbcUrl: String, val username: String, val password: String) {
+    companion object {
+        /**
+         * One Postgres for the whole test JVM: a container, or — with FC_TEST_DB=embedded in the environment — the
+         * same Postgres version started as an ordinary process, for machines where Docker is not running.
+         */
+        fun start(): TestPg = if (System.getenv("FC_TEST_DB") == "embedded") {
+            val pg = io.zonky.test.db.postgres.embedded.EmbeddedPostgres.builder().start()
+            TestPg(pg.getJdbcUrl("postgres", "postgres"), "postgres", "postgres")
+        } else PostgreSQLContainer("postgres:17-alpine").apply { start() }.let { TestPg(it.jdbcUrl, it.username, it.password) }
+    }
+}
+
+/** One Postgres for the whole test JVM; each test gets an empty, migrated schema. */
 object TestDb {
-    private val pg = PostgreSQLContainer("postgres:17-alpine").apply { start() }
+    private val pg = TestPg.start()
 
     /** Every call gets its own empty media folder. */
     fun config(maxMediaBytes: Long = 5_000_000, mediaQuotaBytes: Long = 50_000_000, mediaReserveBytes: Long = 0) = Config(

@@ -52,6 +52,22 @@ class Users(private val db: Db) {
         }
     }
 
+    /** When this person last had the app open; null forgets it. */
+    fun setLastSeen(userId: UUID, at: Long?) = db.tx { c ->
+        c.prepareStatement("UPDATE users SET last_seen = ? WHERE id = ?").use {
+            if (at == null) it.setNull(1, java.sql.Types.TIMESTAMP_WITH_TIMEZONE) else it.setObject(1, java.time.OffsetDateTime.ofInstant(java.time.Instant.ofEpochMilli(at), java.time.ZoneOffset.UTC))
+            it.setObject(2, userId); it.executeUpdate()
+        }
+    }
+
+    /** When each of these people last had the app open, for those of whom it is known. */
+    fun lastSeen(userIds: Collection<UUID>): Map<UUID, Long> = if (userIds.isEmpty()) emptyMap() else db.tx { c ->
+        c.prepareStatement("SELECT id, last_seen FROM users WHERE id = ANY (?) AND last_seen IS NOT NULL").use {
+            it.setArray(1, c.createArrayOf("uuid", userIds.toTypedArray()))
+            it.executeQuery().use { rs -> buildMap { while (rs.next()) put(rs.getObject(1, UUID::class.java), rs.getObject(2, java.time.OffsetDateTime::class.java).toInstant().toEpochMilli()) } }
+        }
+    }
+
     fun exists(userId: UUID): Boolean = db.tx { c ->
         c.prepareStatement("SELECT 1 FROM users WHERE id = ?").use { it.setObject(1, userId); it.executeQuery().use { rs -> rs.next() } }
     }

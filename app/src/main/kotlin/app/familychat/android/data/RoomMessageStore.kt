@@ -1,5 +1,6 @@
 package app.familychat.android.data
 
+import app.familychat.protocol.LinkPreview
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -74,6 +75,7 @@ class RoomMessageStore(db: AppDb, private val clock: () -> Long = System::curren
     fun starred(): Flow<List<ChatMessage>> = dao.starredFlow().map { list -> list.map { it.toChatMessage() } }
 
     override suspend fun incompleteDownloads(): List<ChatMessage> = dao.incompleteDownloads().map { it.toChatMessage() }
+    override suspend fun pinned(peerUserId: String): List<ChatMessage> = dao.pinned(peerUserId).map { it.toChatMessage() }
 
     /** The chat's messages that carry a file, newest first (for the media overview). */
     fun media(peerUserId: String): Flow<List<ChatMessage>> = dao.mediaFlow(peerUserId).map { list -> list.map { it.toChatMessage() } }
@@ -186,6 +188,9 @@ class RoomMessageStore(db: AppDb, private val clock: () -> Long = System::curren
     /** Deletes the chat's messages from this phone (queued receipts for the peer are still sent). */
     suspend fun deleteChat(peerUserId: String) = dao.deleteChat(peerUserId)
 
+    /** Whether a message of one's own with this id is in a chat. */
+    suspend fun hasOutgoing(id: String): Boolean = dao.outgoing(id) != null
+
     companion object {
         const val UNKNOWN_NAME = "Unknown"
         const val MAX_DRAFT_CHARS = 16_000
@@ -197,7 +202,8 @@ class RoomMessageStore(db: AppDb, private val clock: () -> Long = System::curren
 internal fun ChatMessage.toEntity(): MessageEntity =
     MessageEntity(id, peerUserId, outgoing, body, sentAt, serverTimestamp, status.name, kind.name, sender = senderUserId,
         replyTo = replyTo?.let { WireJson.encodeToString(Quote.serializer(), it) }, forwarded = forwarded, editedAt = editedAt, deleted = deleted,
-        starred = starred, reactions = reactions.takeIf { it.isNotEmpty() }?.let { WireJson.encodeToString(REACTIONS, it) }).with(attachment)
+        starred = starred, reactions = reactions.takeIf { it.isNotEmpty() }?.let { WireJson.encodeToString(REACTIONS, it) },
+        preview = preview?.let { WireJson.encodeToString(LinkPreview.serializer(), it) }, pinnedUntil = pinnedUntil, pinnedAt = pinnedAt).with(attachment)
 
 private val REACTIONS = MapSerializer(String.serializer(), String.serializer())
 
@@ -224,7 +230,9 @@ internal fun MessageEntity.toChatMessage() =
         // what cannot be read (written by a later version of the app) counts as not there
         replyTo = replyTo?.let { runCatching { WireJson.decodeFromString(Quote.serializer(), it) }.getOrNull() }, forwarded = forwarded,
         editedAt = editedAt, deleted = deleted, starred = starred,
-        reactions = reactions?.let { runCatching { WireJson.decodeFromString(REACTIONS, it) }.getOrNull() } ?: emptyMap())
+        reactions = reactions?.let { runCatching { WireJson.decodeFromString(REACTIONS, it) }.getOrNull() } ?: emptyMap(),
+        preview = preview?.let { runCatching { WireJson.decodeFromString(LinkPreview.serializer(), it) }.getOrNull() },
+        pinnedUntil = pinnedUntil, pinnedAt = pinnedAt)
 
 /** When one's own message was delivered and read. In a group: [members], one entry for everyone it went to. */
 data class MessageInfo(val deliveredAt: Long?, val readAt: Long?, val members: List<MemberReceipt>)

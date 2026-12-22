@@ -101,6 +101,33 @@ internal fun previewOf(bitmap: Bitmap): String? {
 }
 private const val PREVIEW_SIDE = 48
 
+/**
+ * The small picture that goes with the preview of a web address, from the picture file [bytes] a page names (any
+ * size, from anywhere: it is only measured before it is opened small). Null if it is no picture this phone reads.
+ */
+internal fun linkThumbnail(bytes: ByteArray): String? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    while (min(bounds.outWidth, bounds.outHeight) / (sample * 2) >= LINK_THUMB_SIDE) sample *= 2   // the short side: the middle square is what stays
+    // A stripe (a few pixels one way, a million the other) is a small file and a huge picture: it would have to be
+    // opened whole to cut its middle out. Such a page goes without a picture.
+    if ((bounds.outWidth.toLong() / sample) * (bounds.outHeight.toLong() / sample) > LINK_THUMB_MAX_PIXELS) return null
+    val opened = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+    // the middle square: that is how the picture is shown
+    val side = min(opened.width, opened.height)
+    val square = Bitmap.createBitmap(opened, (opened.width - side) / 2, (opened.height - side) / 2, side, side)
+    val small = if (side > LINK_THUMB_SIDE) Bitmap.createScaledBitmap(square, LINK_THUMB_SIDE, LINK_THUMB_SIDE, true) else square
+    for (quality in intArrayOf(70, 50, 30, 15)) {
+        val out = ByteArrayOutputStream().also { small.compress(Bitmap.CompressFormat.JPEG, quality, it) }.toByteArray()
+        if (out.size <= MAX_PREVIEW_BYTES) return out.b64()
+    }
+    return null
+}
+private const val LINK_THUMB_SIDE = 96
+private const val LINK_THUMB_MAX_PIXELS = 2_000_000L
+
 /** Runs [block]; whatever goes wrong, [out] does not stay behind, and the caller sees one of the two media exceptions. */
 private inline fun <T> producing(out: File, block: () -> T): T = try {
     block()

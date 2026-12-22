@@ -23,6 +23,13 @@ const val CLOSE_REPLACED: Short = 4000
 class Connection(val device: AuthedDevice, private val session: WebSocketSession, private val sendTimeoutMs: Long = 5_000) {
     val lock = Mutex()
     @Volatile var live = false
+    /** The owner shares when they are online, and has the app open right now. Both false until the phone says so. */
+    @Volatile var shares = false
+    @Volatile var open = false
+    /** The owner said that they keep it to themselves, and what was known of them has been forgotten. */
+    @Volatile var hidden = false
+    /** The people this connection asked to be told about. */
+    @Volatile var watching: Set<UUID> = emptySet()
 
     /**
      * Caller must hold [lock] when ordering against the backlog matters. A phone that takes no data for [sendTimeoutMs]
@@ -46,7 +53,12 @@ class Hub {
     private val connections = ConcurrentHashMap<Pair<UUID, Int>, Connection>()
 
     suspend fun attach(conn: Connection) {
-        connections.put(conn.device.userId to conn.device.deviceId, conn)?.close(CLOSE_REPLACED, "replaced by a newer connection")
+        val old = connections.put(conn.device.userId to conn.device.deviceId, conn) ?: return
+        // The same phone again (it changed networks, say). For everyone else nothing happened: the new connection
+        // carries on where the old one was, and the old one, whenever it ends, no longer speaks for its owner.
+        conn.shares = old.shares; conn.open = old.open; conn.hidden = old.hidden
+        old.open = false
+        old.close(CLOSE_REPLACED, "replaced by a newer connection")
     }
 
     fun detach(conn: Connection) {
@@ -65,6 +77,16 @@ class Hub {
         connections.entries.filter { it.key.first == userId }.forEach { (k, conn) ->
             connections.remove(k, conn)
             conn.close(CLOSE_UNAUTHORIZED, "removed")
+        }
+    }
+
+    /** Whether this person has the app open on a connected phone. */
+    fun isOpen(userId: UUID): Boolean = connections.values.any { it.device.userId == userId && it.open }
+
+    /** Sends [frame] to every connection that asked about [about] and shares its own. */
+    suspend fun tellWatchers(about: UUID, frame: ServerFrame) {
+        connections.values.filter { it.shares && about in it.watching }.forEach { conn ->
+            conn.lock.withLock { if (conn.live) runCatching { conn.sendRaw(frame) } }
         }
     }
 

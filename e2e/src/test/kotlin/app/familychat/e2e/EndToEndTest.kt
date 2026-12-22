@@ -54,6 +54,28 @@ class EndToEndTest {
         eventually { assertEquals(listOf("reply"), a.texts(b)) }
     }
 
+    @Test fun `a message sent under a given id arrives under that id`() = server {
+        // what a message set for a later time relies on: afterwards it can be told whether that very message went out
+        val a = client("A"); val b = client("B")
+        a.connected(); b.connected()
+        val sent = a.engine.sendText(b.userId, "written yesterday", id = "11111111-2222-3333-4444-555555555555")
+        assertEquals("11111111-2222-3333-4444-555555555555", sent.id)
+        eventually { assertEquals(listOf("written yesterday"), b.texts(a)) }
+        assertEquals("11111111-2222-3333-4444-555555555555", b.store.chat(a.userId).single().id)
+        eventually { assertEquals(listOf(MsgStatus.DELIVERED), a.outgoingStatus(b)) }
+    }
+
+    @Test fun `a preview travels with its message, and one for an address that is not in the words is dropped`() = server {
+        val a = client("A"); val b = client("B")
+        a.connected(); b.connected()
+        val cake = app.familychat.protocol.LinkPreview("https://example.org/cake", "Plum cake", "Grandma's recipe.", "Recipes")
+        a.engine.sendText(b.userId, "Look: https://example.org/cake", preview = cake)
+        a.engine.sendText(b.userId, "nothing to see", preview = cake)
+        eventually { assertEquals(listOf("Look: https://example.org/cake", "nothing to see"), b.texts(a)) }
+        assertEquals(listOf(cake, null), b.store.chat(a.userId).map { it.preview })
+        assertEquals(listOf(cake, null), a.store.chat(b.userId).map { it.preview })
+    }
+
     @Test fun `the server never sees the plaintext`() = server {
         val a = client("A"); val b = client("B")
         a.connected(); b.connected(); b.engine.stop()

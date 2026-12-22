@@ -1,5 +1,6 @@
 package app.familychat.android.data
 
+import net.zetetic.database.sqlcipher.SQLiteDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import android.content.Context
@@ -21,6 +22,7 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         AccountEntity::class,
         ContactEntity::class,
         MessageEntity::class,
+        ScheduledEntity::class,
         ReceiptEntity::class,
         GroupEntity::class,
         GroupMemberEntity::class,
@@ -34,7 +36,7 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         IdentityEntity::class,
         SenderKeyEntity::class,
     ],
-    version = 6,
+    version = AppDb.VERSION,
     exportSchema = true,
 )
 abstract class AppDb : RoomDatabase() {
@@ -46,6 +48,8 @@ abstract class AppDb : RoomDatabase() {
 
     companion object {
         const val DEFAULT_NAME = "familychat.db"
+        /** The shape of the data this app version reads and writes. */
+        const val VERSION = 9
 
         /** Messages can carry a file. Only adds nullable columns, so every existing row stays as it is. */
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -106,6 +110,27 @@ abstract class AppDb : RoomDatabase() {
             }
         }
 
+        /** 6 → 7: messages that are to be sent at a later time. */
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS `scheduled` (`id` TEXT NOT NULL, `peerUserId` TEXT NOT NULL, `body` TEXT NOT NULL, `sendAt` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, `failed` INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(`id`))")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_scheduled_sendAt` ON `scheduled` (`sendAt`)")
+            }
+        }
+
+        /** 7 → 8: the small preview of a web address in a message. */
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) = db.execSQL("ALTER TABLE messages ADD COLUMN preview TEXT")
+        }
+
+        /** 8 → 9: messages pinned to the top of a chat. */
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE messages ADD COLUMN pinnedUntil INTEGER")
+                db.execSQL("ALTER TABLE messages ADD COLUMN pinnedAt INTEGER")
+            }
+        }
+
         /**
          * Opens (creating if necessary) the encrypted database [name] in the app's database
          * directory. Keep one instance per process and file. The file itself is opened lazily on
@@ -120,8 +145,34 @@ abstract class AppDb : RoomDatabase() {
             val factory = SupportOpenHelperFactory(key.copyOf(), null, false)
             return Room.databaseBuilder(context.applicationContext, AppDb::class.java, name)
                 .openHelperFactory(factory)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
                 .build()
         }
+
+        /**
+         * The [VERSION] of the data in the file [name] as it lies on the phone; null if there is none yet, or it
+         * could not be told (then [open] decides, as it always did). Only looks: nothing in the file changes, and a
+         * file that cannot be read is left exactly where it is.
+         */
+        fun storedVersion(context: Context, name: String = DEFAULT_NAME, key: ByteArray = DbKey.getOrCreate(context)): Int? {
+            val file = context.getDatabasePath(name)
+            if (!file.isFile) return null
+            return try {
+                System.loadLibrary("sqlcipher")
+                // its own "do nothing" for a file it cannot read: the library's usual answer to that is deleting the file
+                val db = SQLiteDatabase.openDatabase(file.path, key.copyOf(), null, SQLiteDatabase.OPEN_READONLY, { _, _ -> }, null)
+                try { db.version } finally { db.close() }
+            } catch (e: Exception) {
+                null
+            }
+        }
+
+        /**
+         * [open] — or null where the phone holds data written by a NEWER version of the app (an older one was put
+         * over it). This version cannot read that, and Room would end the app over it at every start; the data
+         * stays untouched until a version that can read it is installed again.
+         */
+        fun openIfReadable(context: Context, name: String = DEFAULT_NAME, key: ByteArray = DbKey.getOrCreate(context)): AppDb? =
+            if ((storedVersion(context, name, key) ?: 0) > VERSION) null else open(context, name, key)
     }
 }

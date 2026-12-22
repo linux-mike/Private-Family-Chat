@@ -1,5 +1,17 @@
 package app.familychat.android
 
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ProcessLifecycleOwner
+import app.familychat.android.data.PresenceSetting
+import app.familychat.core.presence.Seen
+import app.familychat.android.media.linkThumbnail
+import app.familychat.android.data.LinkPreviewSetting
+import app.familychat.core.net.PreviewFetcher
+import app.familychat.protocol.LinkPreview
+import app.familychat.android.data.ScheduledStore
+import app.familychat.android.sync.ScheduledReceiver
+import app.familychat.android.sync.Scheduler
 import app.familychat.android.ui.theme.ChatLookSetting
 import app.familychat.android.ui.theme.ThemeSetting
 import app.familychat.core.msg.TransferState
@@ -84,6 +96,8 @@ sealed interface Session {
     data object NoAccount : Session
     data class Active(val account: AccountEntity) : Session
     data object Removed : Session
+    /** The phone holds chats saved by a newer version than this one: nothing is opened, only an update is offered. */
+    data object NewerData : Session
 }
 
 /** Everything that lives as long as the app process: storage, the connection, the message engine. */
@@ -102,11 +116,12 @@ class AppContainer(private val app: Application) {
     lateinit var contacts: ContactStore; private set
     lateinit var messages: RoomMessageStore; private set
     lateinit var groups: RoomGroupStore; private set
+    lateinit var scheduled: ScheduledStore; private set
     val notifier = Notifier(app, this)
     val api = ServerApi(BuildConfig.SERVER_URL) { if (::accounts.isInitialized) accounts.cachedToken() else null }
 
     private class Runtime(val engine: MessageEngine, val connection: ChatConnection, val crypto: CryptoEngine,
-                          val signal: RoomSignalStore, val jobs: List<Job>)
+                          val signal: RoomSignalStore, val jobs: List<Job>, val scheduler: Scheduler)
     @Volatile private var runtime: Runtime? = null
     private val lifecycleLock = Mutex()
     private val avatarCache = LruCache<String, ImageBitmap>(64)
@@ -122,6 +137,31 @@ class AppContainer(private val app: Application) {
     val updateNotice = UpdateNotice(app.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE),
         show = { showUpdateNotification(app, it) }, hide = { hideUpdateNotification(app) })
     val files = MediaFiles(app)
+    val linkPreviews = LinkPreviewSetting(app.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE))
+    val presenceSetting = PresenceSetting(app.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE))
+    /** What is known about the person whose chat is open: online, or when last seen. By user id. */
+    val seen = MutableStateFlow<Map<String, Seen>>(emptyMap())
+    /** The app is on screen (not merely running to receive messages). */
+    private val appOpen = MutableStateFlow(false)
+    private val openWatcher = LifecycleEventObserver { _, event ->
+        if (event == Lifecycle.Event.ON_START) appOpen.value = true else if (event == Lifecycle.Event.ON_STOP) appOpen.value = false
+    }
+
+    /** Asks the server about this person for as long as their chat is open; null ends it. */
+    fun watchPresence(userId: String?) { runtime?.engine?.presence?.watch(userId?.takeIf { !isGroupChat(it) }) }
+    private val previewFetcher = PreviewFetcher(PreviewFetcher.overHttp(java.util.Locale.getDefault().toLanguageTag()),
+        thumbnail = { bytes -> withContext(Dispatchers.Default) { linkThumbnail(bytes) } })
+    private val previewsFound = LruCache<String, LinkPreview>(32)
+
+    /**
+     * The preview for a web address that is being written, fetched by this phone — or null: there is none, it could
+     * not be fetched, or previews are switched off. Found ones are remembered while the app runs.
+     */
+    suspend fun linkPreview(url: String): LinkPreview? {
+        if (!linkPreviews.on.value) return null
+        previewsFound.get(url)?.let { return it }
+        return previewFetcher.preview(url)?.also { previewsFound.put(url, it) }
+    }
     val chatLook = ChatLookSetting(app.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE), java.io.File(app.filesDir, "look"))
     val voiceRecorder = VoiceRecorder(app, files)
     val voicePlayer = VoicePlayer()
@@ -137,8 +177,9 @@ class AppContainer(private val app: Application) {
     init {
         scope.launch(Dispatchers.IO) {
             try {
-                db = AppDb.open(app)
-                accounts = AccountStore(db); contacts = ContactStore(db); messages = RoomMessageStore(db); groups = RoomGroupStore(db)
+                // An older version put over a newer one's data must not touch it (and must not end at every start).
+                db = AppDb.openIfReadable(app) ?: run { session.value = Session.NewerData; return@launch }
+                accounts = AccountStore(db); contacts = ContactStore(db); messages = RoomMessageStore(db); groups = RoomGroupStore(db); scheduled = ScheduledStore(db)
                 val account = accounts.load()
                 if (account != null) activate(account) else session.value = Session.NoAccount
             } finally {
@@ -178,7 +219,15 @@ class AppContainer(private val app: Application) {
         val connection = ChatConnection(BuildConfig.SERVER_URL, { accounts.cachedToken() }, scope)
         val engine = MessageEngine(self, api, connection, crypto, signal, messages, scope, preKeyIds = { n -> accounts.reservePreKeyIds(n) },
             mediaDir = files.received, tempDir = files.transfer, groups = groups)
+        val scheduler = Scheduler(scheduled, System::currentTimeMillis, wasSent = { id -> messages.hasOutgoing(id) },
+            send = { m -> sendOrRefuse { engine.sendText(m.peerUserId, m.body, id = m.id) } })
+        engine.presence.setSharing(presenceSetting.on.value)
         val jobs = listOf(
+            scope.launch { presenceSetting.on.collect { engine.presence.setSharing(it) } },
+            scope.launch { appOpen.collect { engine.presence.setOpen(it) } },
+            scope.launch { engine.presence.seen.collect { seen.value = it } },
+            scope.launch(Dispatchers.Main) { ProcessLifecycleOwner.get().lifecycle.let { it.removeObserver(openWatcher); it.addObserver(openWatcher) } },
+            scope.launch { scheduler.run(onNext = { at -> ScheduledReceiver.arm(app, at) }) },
             scope.launch { engine.events.collect { e -> runCatching { onEvent(e) } } },
             scope.launch {
                 connection.state.collect { s ->
@@ -191,7 +240,7 @@ class AppContainer(private val app: Application) {
             sendGroup = engine::sendGroupCall, groupMembers = { id -> groups.group(id)?.members?.map { it.userId } }, replace = engine::replaceCall)
         engine.calls = callEngine
         calls.attach(callEngine)
-        runtime = Runtime(engine, connection, crypto, signal, jobs)
+        runtime = Runtime(engine, connection, crypto, signal, jobs, scheduler)
         session.value = Session.Active(account)
         engine.start()
         ConnectionService.start(app)
@@ -237,7 +286,7 @@ class AppContainer(private val app: Application) {
         notifier.cancelAll()
         ConnectionService.stop(app)
         connState.value = ConnState.DISCONNECTED
-        typing.value = emptySet(); selfMember.value = null
+        typing.value = emptySet(); seen.value = emptyMap(); selfMember.value = null
         session.value = Session.Removed
     }
 
@@ -267,7 +316,22 @@ class AppContainer(private val app: Application) {
         }
     }
 
-    suspend fun sendText(peerUserId: String, body: String, replyTo: Quote? = null) { sendOrRefuse { runtime?.engine?.sendText(peerUserId, body, replyTo) } }
+    suspend fun sendText(peerUserId: String, body: String, replyTo: Quote? = null, preview: LinkPreview? = null) {
+        sendOrRefuse { runtime?.engine?.sendText(peerUserId, body, replyTo, preview = preview) }
+    }
+
+    // ---- messages set for a later time: see Scheduler
+
+    suspend fun schedule(peerUserId: String, body: String, sendAt: Long) { scheduled.add(peerUserId, body, sendAt) }
+    /** Sends everything whose time has come (the timer does that by itself; this is for the alarm that wakes the app). */
+    suspend fun sendDueScheduled() { runtime?.scheduler?.sendDue() }
+    /** Sends this one now. Says so if the chat does not take it. */
+    suspend fun sendScheduledNow(id: String) {
+        val scheduler = runtime?.scheduler ?: return
+        val waiting = scheduled.get(id) ?: return
+        if (!scheduler.sendNow(id) && scheduled.get(id) != null) notices.tryEmit(R.string.scheduled_refused)
+        else if (!isGroupChat(waiting.peerUserId)) setTyping(waiting.peerUserId, false)
+    }
 
     // ---- what happens to a message afterwards
 
@@ -284,6 +348,8 @@ class AppContainer(private val app: Application) {
         catch (e: IllegalArgumentException) { notices.tryEmit(R.string.too_late_to_change); false }
     }
     suspend fun react(chatId: String, messageId: String, emoji: String) = change { it.react(chatId, messageId, emoji) }
+    /** Pins a message for everyone in the chat until [until]; null takes the pin off. */
+    suspend fun pin(chatId: String, messageId: String, until: Long?) = change { it.pin(chatId, messageId, until) }
     suspend fun editMessage(chatId: String, messageId: String, body: String) = change { it.edit(chatId, messageId, body) }
     suspend fun deleteForEveryone(chatId: String, messages: List<ChatMessage>) = runIn(scope) { for (m in messages) change { it.deleteForEveryone(chatId, m.id) } }
     suspend fun deleteForMe(chatId: String, messages: List<ChatMessage>) = runIn(scope) { for (m in messages) runtime?.engine?.deleteForMe(chatId, m.outgoing, m.id) }

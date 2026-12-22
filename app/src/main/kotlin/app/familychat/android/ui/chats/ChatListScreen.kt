@@ -1,5 +1,6 @@
 package app.familychat.android.ui.chats
 
+import app.familychat.android.ui.chat.pinNoteText
 import app.familychat.android.ui.calls.callPreview
 import app.familychat.protocol.groupIdOf
 import app.familychat.android.ui.groups.groupNoteText
@@ -107,6 +108,7 @@ internal fun ChatRow(chat: ChatSummary, selfId: String, names: Map<String, Strin
                     MsgKind.CALL -> callPreview(context, last)
                     MsgKind.SECURITY_CODE_CHANGED -> stringResource(R.string.preview_security_changed)
                     MsgKind.GROUP_NOTE -> groupNoteText(context, last, selfId) { id -> if (id == selfId) you else names[id] ?: unknown }.orEmpty()
+                    MsgKind.PIN_NOTE -> pinNoteText(context, last) { if (chat.isGroup) chat.lastSenderName ?: unknown else chat.displayName }
                     else -> last?.let { m ->
                         val text = previewText(context, m)
                         // in a group, who said it comes first

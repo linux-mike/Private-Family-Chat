@@ -1,5 +1,8 @@
 package app.familychat.core.msg
 
+import app.familychat.core.presence.PresenceTracker
+import app.familychat.protocol.MAX_PIN_MS
+import app.familychat.protocol.LinkPreview
 import app.familychat.core.crypto.AttachmentCipher
 import app.familychat.core.crypto.AttachmentInvalidException
 import app.familychat.core.net.MediaRejectedException
@@ -169,9 +172,9 @@ class MessageEngine(
             scope.launch {
                 connection.state.collect { state ->
                     when (state) {
-                        ConnState.CONNECTED -> guarded("connect") { onConnected() }
-                        ConnState.UNAUTHORIZED -> _events.emit(EngineEvent.Unauthorized)
-                        else -> { inFlight.clear(); receiptsInFlight.clear() }
+                        ConnState.CONNECTED -> { presence.onConnected(); guarded("connect") { onConnected() } }
+                        ConnState.UNAUTHORIZED -> { presence.onDisconnected(); _events.emit(EngineEvent.Unauthorized) }
+                        else -> { presence.onDisconnected(); inFlight.clear(); receiptsInFlight.clear() }
                     }
                 }
             },
@@ -193,11 +196,16 @@ class MessageEngine(
         typingTimers.clear()
     }
 
-    /** Stores the message first (so it survives anything), then sends it now or as soon as there is a connection. */
-    suspend fun sendText(peerUserId: String, body: String, replyTo: Quote? = null, forwarded: Boolean = false): ChatMessage {
+    /**
+     * Stores the message first (so it survives anything), then sends it now or as soon as there is a connection.
+     * [id] is given by whoever must be able to tell later whether this very message went out (one that was set for
+     * a later time); it has to be new.
+     */
+    suspend fun sendText(peerUserId: String, body: String, replyTo: Quote? = null, forwarded: Boolean = false,
+                         id: String = UUID.randomUUID().toString(), preview: LinkPreview? = null): ChatMessage {
         require(body.isNotEmpty() && body.length <= MAX_BODY_CHARS) { "message must be 1 to $MAX_BODY_CHARS characters" }
-        val msg = ChatMessage(UUID.randomUUID().toString(), peerUserId, true, body, clock(), null, MsgStatus.PENDING,
-            replyTo = replyTo?.sanitized(), forwarded = forwarded)
+        val msg = ChatMessage(id, peerUserId, true, body, clock(), null, MsgStatus.PENDING,
+            replyTo = replyTo?.sanitized(), forwarded = forwarded, preview = preview?.sanitized()).let { it.copy(preview = it.shownPreview()) }
         withContext(dispatcher) { queue(msg) }
         return msg
     }
@@ -276,6 +284,42 @@ class MessageEngine(
         queueChange(chatId, messageId, Content.Change.DELETE, "", at)
     }
 
+    /**
+     * Pins a message to the top of its chat for everyone in it, until [until]; null takes the pin off. Anyone in the
+     * chat may do either. A chat shows [MAX_PINS] pins: one more takes the place of the oldest.
+     */
+    suspend fun pin(chatId: String, messageId: String, until: Long?) = withContext(dispatcher) {
+        val m = checkNotNull(store.find(chatId, messageId)) { "no such message" }
+        check(m.kind == MsgKind.TEXT && !m.deleted) { "nothing to pin" }
+        // never older than what this phone already knows of: the other phone's clock may be a little ahead
+        val at = maxOf(clock(), (m.pinnedAt ?: 0) + 1)
+        require(until == null || (until > at && until - at <= MAX_PIN_MS)) { "a pin lasts up to a month" }
+        setPin(chatId, m, until, at, self.userId, null)
+        queueChange(chatId, messageId, Content.Change.PIN, until?.toString().orEmpty(), at)
+    }
+
+    /** Puts a pin on [m] or takes it off, as [by] decided at [at]. False if this phone already knows of a later decision. */
+    private suspend fun setPin(chatId: String, m: ChatMessage, until: Long?, at: Long, by: String, serverTimestamp: Long?): Boolean {
+        if (at <= (m.pinnedAt ?: Long.MIN_VALUE)) return false
+        val already = m.pinned(at)
+        store.update(chatId, m.outgoing, m.id) { it.copy(pinnedUntil = until, pinnedAt = at) }
+        if (until != null) {
+            // The oldest make room; their time stays, so that the pin that was replaced does not come back late.
+            // Counted as of when the pin was made, not as of now: a phone that hears of it days later must end
+            // up with the same pins as the phones that were there.
+            for (old in pinnedMessagesBeyond(store.pinned(chatId), at)) {
+                store.update(chatId, old.outgoing, old.id) { it.copy(pinnedUntil = null) }
+                _events.emit(EngineEvent.MessageChanged(chatId, old.id))
+            }
+            val mine = by == self.userId
+            // a line in the chat — not again for a message that is pinned already and only stays longer
+            if (!already) store.insert(ChatMessage("pin-${UUID.randomUUID()}", chatId, mine, m.id, at, serverTimestamp, if (mine) MsgStatus.SENT else MsgStatus.RECEIVED_READ,
+                MsgKind.PIN_NOTE, senderUserId = by.takeIf { !mine && chatId != by }))
+        }
+        _events.emit(EngineEvent.MessageChanged(chatId, m.id))
+        return true
+    }
+
     /** Takes a message off this phone only. */
     suspend fun deleteForMe(chatId: String, outgoing: Boolean, messageId: String) = withContext(dispatcher) {
         val m = store.message(chatId, outgoing, messageId) ?: return@withContext
@@ -301,7 +345,7 @@ class MessageEngine(
         queue(ChatMessage(c.id, chatId, true, c.toJson(), at, null, MsgStatus.PENDING, MsgKind.CHANGE))
     }
 
-    private fun ChatMessage.asDeleted() = copy(body = "", attachment = null, replyTo = null, reactions = emptyMap(), deleted = true, editedAt = null, starred = false)
+    private fun ChatMessage.asDeleted() = copy(body = "", attachment = null, replyTo = null, preview = null, pinnedUntil = null, reactions = emptyMap(), deleted = true, editedAt = null, starred = false)
 
     /** Fetches the file of a received message. Does nothing if it is already here or being fetched. */
     suspend fun download(peerUserId: String, messageId: String) = withContext(dispatcher) {
@@ -478,6 +522,9 @@ class MessageEngine(
         guarded("send") { transmit(msg) }
     }
 
+    /** "Online" and "last seen": what this phone tells about its owner, and what it learns about the person whose chat is open. */
+    val presence = PresenceTracker { connection.send(it) }
+
     fun setTyping(peerUserId: String, typing: Boolean) {
         if (isGroupChat(peerUserId)) return   // "is typing" in groups is not there yet
         connection.send(ClientFrame.Typing(peerUserId, typing))
@@ -557,7 +604,7 @@ class MessageEngine(
     /** What goes over the wire for a stored outgoing message. */
     private fun contentOf(msg: ChatMessage): Content =
         if (msg.kind == MsgKind.GROUP_NOTE || msg.kind == MsgKind.CHANGE) contentFromJson(msg.body)
-        else Content.Text(msg.id, msg.body, msg.sentAt, msg.attachment?.toWire(), groupIdOf(msg.peerUserId), msg.replyTo, msg.forwarded)
+        else Content.Text(msg.id, msg.body, msg.sentAt, msg.attachment?.toWire(), groupIdOf(msg.peerUserId), msg.replyTo, msg.forwarded, msg.preview)
 
     /** Sends one copy to [toUserId]: the peer, or one member of the group. */
     private suspend fun transmitNow(msg: ChatMessage, clientMsgId: String, toUserId: String) = sendLock.withLock {
@@ -785,6 +832,7 @@ class MessageEngine(
                 if (f.to != null) deliveryFailed(f.id, f.to) else fail(f.id)
             }
             is ServerFrame.Typing -> onTyping(frame.fromUserId, frame.typing)
+            is ServerFrame.Presence -> presence.onFrame(frame)
             ServerFrame.MembersChanged -> _events.emit(EngineEvent.MembersChanged)
             ServerFrame.QueueEmpty -> { backlog = false; calls?.onBacklogDone() }
         }
@@ -910,7 +958,8 @@ class MessageEngine(
         val msg = ChatMessage(c.id, chatId, false, c.body, c.sentAt, serverTimestamp,
             if (kind == MsgKind.TEXT) MsgStatus.RECEIVED else MsgStatus.RECEIVED_READ, kind, attachment,
             senderUserId = peerId.takeIf { chatId != peerId },
-            replyTo = c.replyTo?.sanitized()?.takeIf { kind == MsgKind.TEXT }?.let { checkedQuote(chatId, peerId, it) }, forwarded = c.forwarded)
+            replyTo = c.replyTo?.sanitized()?.takeIf { kind == MsgKind.TEXT }?.let { checkedQuote(chatId, peerId, it) }, forwarded = c.forwarded,
+            preview = c.preview?.sanitized()?.takeIf { kind == MsgKind.TEXT }).let { it.copy(preview = it.shownPreview()) }   // only for an address that is in the words
         if (store.insert(msg)) {
             if (announce) _events.emit(EngineEvent.MessageReceived(msg))
             if (attachment != null && autoDownload(attachment)) startDownload(chatId, c.id)   // never in the way of the next message
@@ -948,8 +997,8 @@ class MessageEngine(
     }
 
     /**
-     * Someone reacted to a message, or says that a message was edited or deleted. Anyone in the chat may react;
-     * only its writer may change or delete a message, and only for as long as the app lets them.
+     * Someone reacted to a message, pinned it, or says that a message was edited or deleted. Anyone in the chat may
+     * react and pin; only its writer may change or delete a message, and only for as long as the app lets them.
      */
     private suspend fun onChange(senderId: String, raw: Content.Change, serverTimestamp: Long) {
         // Confirm receipt whatever comes of it: the sender's phone then stops repeating it.
@@ -981,6 +1030,12 @@ class MessageEngine(
                 if (!byWriter || c.sentAt - m.sentAt > deleteWindowMs + CLOCK_SLACK_MS || arrivedAfter > deleteWindowMs + lateArrivalMs) return
                 dropped = m.attachment?.localPath
                 store.update(chatId, m.outgoing, m.id) { it.asDeleted() }
+            }
+            Content.Change.PIN -> {
+                // The time was written by the sender's phone. One from the future would outrank every later decision.
+                if (c.sentAt > serverTimestamp + CLOCK_SLACK_MS) return
+                setPin(chatId, m, c.pinUntil(), c.sentAt, senderId, serverTimestamp)
+                return   // it has said what changed
             }
             else -> return
         }

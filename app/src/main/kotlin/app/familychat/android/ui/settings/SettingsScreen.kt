@@ -1,5 +1,7 @@
 package app.familychat.android.ui.settings
 
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import app.familychat.android.ui.theme.Wallpaper
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.selection.selectable
@@ -47,6 +49,20 @@ import app.familychat.android.R
 import app.familychat.android.ui.common.BackTopBar
 import app.familychat.android.ui.onboarding.batteryExempt
 import app.familychat.android.ui.onboarding.requestBatteryExemption
+
+/** A setting that is on or off, with a line or two on what it means. The whole row is the switch. */
+@Composable
+fun SwitchEntry(title: String, body: String, on: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().toggleable(on, role = Role.Switch, onValueChange = onChange).padding(horizontal = 24.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            Text(body, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Spacer(Modifier.width(12.dp))
+        Switch(on, onCheckedChange = null)
+    }
+}
 
 @Composable
 private fun Entry(title: String, value: String? = null, warn: Boolean = false, onClick: (() -> Unit)? = null) {
@@ -106,6 +122,12 @@ fun SettingsScreen(onBack: () -> Unit, onWallpaper: () -> Unit = {}) {
             }), onClick = onWallpaper)
             Entry(stringResource(R.string.settings_font_size), stringResource(fontSizeName(fontSize))) { askFont = true }
             if (askFont) FontSizeDialog(fontSize, onPick = chatLook::setFontSize, onDismiss = { askFont = false })
+            val linkPreviews = container().linkPreviews
+            val previewsOn by linkPreviews.on.collectAsStateWithLifecycle()
+            SwitchEntry(stringResource(R.string.settings_link_previews), stringResource(R.string.settings_link_previews_body), previewsOn, linkPreviews::set)
+            val presence = container().presenceSetting
+            val presenceOn by presence.on.collectAsStateWithLifecycle()
+            SwitchEntry(stringResource(R.string.settings_last_seen), stringResource(R.string.settings_last_seen_body), presenceOn, presence::set)
             Entry(stringResource(R.string.settings_notifications)) {
                 context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
             }

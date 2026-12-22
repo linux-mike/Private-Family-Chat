@@ -113,6 +113,19 @@ class MigrationTest {
             assertEquals(null to null, store.info("m2")!!.let { it.deliveredAt to it.readAt })
             assertEquals(listOf(null), store.info("m2")!!.members.map { it.deliveredAt })
             assertEquals(listOf("m2"), store.search("HELLO BOB").map { it.id })
+            // and the preview of a web address (schema version 8): old messages have none, new ones can
+            assertTrue(store.messages("bob-id").first().all { it.preview == null })
+            assertTrue(store.insert(msg("m9", body = "https://example.org").copy(preview = app.familychat.protocol.LinkPreview("https://example.org", "Example"))))
+            assertEquals("Example", store.message("bob-id", false, "m9")!!.preview!!.title)
+            // and pins (schema version 9): nothing is pinned, anything can be
+            assertEquals(emptyList(), store.pinned("bob-id"))
+            assertTrue(store.update("bob-id", false, "m9") { it.copy(pinnedUntil = Long.MAX_VALUE, pinnedAt = 1) })
+            assertEquals(listOf("m9"), store.pinned("bob-id").map { it.id })
+            // and messages set for a later time (schema version 7)
+            val later = app.familychat.android.data.ScheduledStore(db)
+            assertNull(later.next().first())
+            val waiting = later.add("bob-id", "for tomorrow", 5_000_000)
+            assertEquals(listOf(waiting), later.ofChat("bob-id").first())
         } finally {
             db.close()
         }

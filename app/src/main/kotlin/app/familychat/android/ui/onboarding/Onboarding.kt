@@ -1,5 +1,10 @@
 package app.familychat.android.ui.onboarding
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.LaunchedEffect
+import app.familychat.android.ui.update.UpdateBanner
+import app.familychat.android.update.UpdateState
+import app.familychat.android.update.Updater
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -192,5 +197,33 @@ fun RemovedScreen(onContinue: () -> Unit) {
         Text(stringResource(R.string.removed_title), style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
         Text(stringResource(R.string.removed_body), style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
         Button(onClick = onContinue, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.removed_action)) }
+    }
+}
+
+/**
+ * Shown instead of everything else when the phone holds chats saved by a newer version of the app than the one
+ * installed (see [app.familychat.android.Session.NewerData]). The way out is the newest version: looked for at once.
+ */
+@Composable
+fun NewerDataScreen(updater: Updater) {
+    val scope = rememberCoroutineScope()
+    val state by updater.state.collectAsStateWithLifecycle()
+    // What the server said when it was last asked: true something newer, false nothing, null not reached.
+    var answer by remember { mutableStateOf<Boolean?>(true) }
+    var asking by remember { mutableStateOf(true) }
+    suspend fun look() { asking = true; answer = updater.check(force = true); asking = false }
+    LaunchedEffect(Unit) { look() }
+    Page {
+        Spacer(Modifier.height(48.dp))
+        Text(stringResource(R.string.newer_data_title), style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+        Text(stringResource(R.string.newer_data_body), style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
+        UpdateBanner(updater = updater)
+        if (state == UpdateState.None) {
+            if (asking) CircularProgressIndicator()
+            else {
+                Text(stringResource(if (answer == null) R.string.update_unreachable else R.string.newer_data_none), style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+                Button(onClick = { scope.launch { look() } }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.newer_data_look)) }
+            }
+        }
     }
 }

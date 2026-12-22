@@ -30,14 +30,24 @@ import org.testcontainers.containers.PostgreSQLContainer
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 
+/** One Postgres for the whole test JVM: a container, or with FC_TEST_DB=embedded an ordinary process (no Docker needed). */
 object Pg {
-    val container = PostgreSQLContainer("postgres:17-alpine").apply { start() }
+    val jdbcUrl: String; val username: String; val password: String
+    init {
+        if (System.getenv("FC_TEST_DB") == "embedded") {
+            val pg = io.zonky.test.db.postgres.embedded.EmbeddedPostgres.builder().start()
+            jdbcUrl = pg.getJdbcUrl("postgres", "postgres"); username = "postgres"; password = "postgres"
+        } else {
+            val c = PostgreSQLContainer("postgres:17-alpine").apply { start() }
+            jdbcUrl = c.jdbcUrl; username = c.username; password = c.password
+        }
+    }
 }
 
 fun tempDir(name: String): java.io.File = java.nio.file.Files.createTempDirectory("fc-$name").toFile()
 
 class TestServer(mediaQuotaBytes: Long = 50_000_000) : AutoCloseable {
-    val config = Config(dbUrl = Pg.container.jdbcUrl, dbUser = Pg.container.username, dbPassword = Pg.container.password,
+    val config = Config(dbUrl = Pg.jdbcUrl, dbUser = Pg.username, dbPassword = Pg.password,
         mediaDir = tempDir("server-media").path, mediaQuotaBytes = mediaQuotaBytes)
     /** Makes every upload fail with a server error (its folder becomes unusable), until [repairMedia]. */
     fun breakMedia() { java.io.File(config.mediaDir).deleteRecursively(); java.io.File(config.mediaDir).writeText("not a folder") }
@@ -75,6 +85,7 @@ class RecordingStore(private val inner: InMemoryMessageStore = InMemoryMessageSt
     val threads: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     private fun note() { threads += Thread.currentThread().name }
     suspend fun chat(peerUserId: String) = inner.chat(peerUserId)
+    override suspend fun pinned(peerUserId: String) = inner.pinned(peerUserId)
     suspend fun everything(peerUserId: String) = inner.everything(peerUserId)
     override suspend fun update(peerUserId: String, outgoing: Boolean, id: String, change: (app.familychat.core.msg.ChatMessage) -> app.familychat.core.msg.ChatMessage): Boolean { note(); return inner.update(peerUserId, outgoing, id, change) }
     override suspend fun delete(peerUserId: String, outgoing: Boolean, id: String): Boolean { note(); return inner.delete(peerUserId, outgoing, id) }

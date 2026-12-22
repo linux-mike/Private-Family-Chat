@@ -18,6 +18,9 @@ dependencies {
     testImplementation(libs.ktor.server.netty)
     testImplementation(libs.hikari)
     testImplementation(libs.testcontainers.postgres)
+    // The same database without Docker (FC_TEST_DB=embedded): an ordinary process, a few dozen MB.
+    testImplementation(platform(libs.embedded.postgres.binaries))
+    testImplementation(libs.embedded.postgres)
     testImplementation(platform(libs.junit.bom))
     testImplementation(libs.junit.jupiter)
     testImplementation(libs.kotlin.test)

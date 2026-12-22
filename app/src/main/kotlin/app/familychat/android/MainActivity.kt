@@ -1,5 +1,6 @@
 package app.familychat.android
 
+import app.familychat.android.ui.onboarding.NewerDataScreen
 import android.graphics.Color as AndroidColor
 import androidx.activity.SystemBarStyle
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -83,6 +84,7 @@ class MainActivity : ComponentActivity() {
                         androidx.compose.runtime.SideEffect { showSetup = true }
                         OnboardingScreen(inviteCode)
                     }
+                    Session.NewerData -> NewerDataScreen(container.updater)
                     Session.Removed -> RemovedScreen { container.scope.launch { container.acknowledgeRemoved() } }
                     is Session.Active ->
                         if (showSetup) SetupScreen { showSetup = false; inviteCode = null }

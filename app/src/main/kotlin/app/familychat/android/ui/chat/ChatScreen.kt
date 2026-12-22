@@ -2,6 +2,14 @@
 
 package app.familychat.android.ui.chat
 
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.semantics.Role
+import app.familychat.core.msg.MAX_PINS
+import app.familychat.core.msg.pinnedMessages
+import app.familychat.core.msg.previewAddress
+import app.familychat.protocol.LinkPreview
 import androidx.compose.foundation.Image
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -190,6 +198,7 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
     val stored by c.messages.messages(peerUserId).collectAsStateWithLifecycle(initialValue = null)
     val messages = stored ?: emptyList()
     val typingSet by c.typing.collectAsStateWithLifecycle()
+    val seenBy by c.seen.collectAsStateWithLifecycle()
     // A group chat: [peerUserId] is the group's chat id, and the people in it are looked up by id.
     val groupId = remember(peerUserId) { groupIdOf(peerUserId) }
     val isGroup = groupId != null
@@ -216,6 +225,10 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
     // While a message is being changed the input bar holds its words; what was written before waits here.
     var parked by rememberSaveable(peerUserId) { mutableStateOf("") }
     var menu by remember { mutableStateOf(false) }
+    // messages written now and sent later
+    val waiting by remember(peerUserId) { c.scheduled.ofChat(peerUserId) }.collectAsStateWithLifecycle(initialValue = emptyList())
+    var scheduling by rememberSaveable { mutableStateOf(false) }
+    var showWaiting by rememberSaveable { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var resumed by remember { mutableStateOf(false) }
     var lastTypingSent by remember { mutableLongStateOf(0L) }
@@ -231,6 +244,15 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
     var editKey by rememberSaveable(peerUserId) { mutableStateOf<String?>(null) }
     val replyTo = replyKey?.let { k -> messages.firstOrNull { it.kind == MsgKind.TEXT && !it.deleted && it.pickKey() == k } }
     val editing = editKey?.let { k -> messages.firstOrNull { it.kind == MsgKind.TEXT && !it.deleted && it.pickKey() == k } }
+    // the preview for the first web address in what is being written
+    val previewsOn by c.linkPreviews.on.collectAsStateWithLifecycle()
+    var preview by remember { mutableStateOf<LinkPreview?>(null) }
+    var noPreviewFor by rememberSaveable { mutableStateOf<String?>(null) }   // taken off by the person for this address
+    val address = if (previewsOn && editKey == null) remember(draft) { previewAddress(draft) } else null
+    LaunchedEffect(address) {
+        preview = null
+        if (address != null && address != noPreviewFor) { delay(600); preview = c.linkPreview(address) }   // once the typing pauses
+    }
     var askDelete by remember { mutableStateOf(false) }
     var forwarding by remember { mutableStateOf<List<ChatMessage>?>(null) }
     var reactionsOf by remember { mutableStateOf<String?>(null) }
@@ -239,6 +261,11 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
     var pickMenu by remember { mutableStateOf(false) }
     val selected = remember(messages, picked) { if (picked.isEmpty()) emptyList() else messages.filter { it.kind == MsgKind.TEXT && it.pickKey() in picked } }
     val actions = selectionActions(selected, System.currentTimeMillis(), c.editWindowMs, c.deleteWindowMs, canSend)
+    // the messages pinned to the top; a pin ends by itself, so the clock is looked at now and then
+    val clock by produceState(System.currentTimeMillis()) { while (true) { delay(30_000); value = System.currentTimeMillis() } }
+    val pins = remember(messages, clock) { pinnedMessages(messages, clock) }
+    var pinShown by remember(peerUserId) { mutableIntStateOf(0) }
+    var pinning by remember { mutableStateOf<ChatMessage?>(null) }
     fun unpick() { picked = emptySet(); pickMenu = false }
     fun toggle(m: ChatMessage) { val k = m.pickKey(); picked = if (k in picked) picked - k else picked + k }
     // What was picked has gone meanwhile (deleted on this phone): nothing is left to act on.
@@ -277,7 +304,8 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
 
     LifecycleResumeEffect(peerUserId) {
         c.openChat.value = peerUserId; resumed = true
-        onPauseOrDispose { if (c.openChat.value == peerUserId) c.openChat.value = null; resumed = false; c.setTyping(peerUserId, false); c.voicePlayer.stop() }
+        c.watchPresence(peerUserId)
+        onPauseOrDispose { if (c.openChat.value == peerUserId) { c.openChat.value = null; c.watchPresence(null) }; resumed = false; c.setTyping(peerUserId, false); c.voicePlayer.stop() }
     }
     val newestKey = messages.lastOrNull()?.let { it.id + it.outgoing }
     LaunchedEffect(newestKey, resumed) { if (resumed) c.markRead(peerUserId) }
@@ -351,10 +379,12 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
                             Icon(Icons.Filled.ContentCopy, stringResource(R.string.copy))
                         }
                         if (actions.forward) IconButton(onClick = { forwarding = selected }) { Icon(Icons.AutoMirrored.Filled.Forward, stringResource(R.string.action_forward)) }
-                        if (one != null && (actions.edit || actions.save || actions.info)) {
+                        if (one != null && (actions.edit || actions.save || actions.info || actions.pin || actions.unpin)) {
                             IconButton(onClick = { pickMenu = true }) { Icon(Icons.Filled.MoreVert, stringResource(R.string.menu)) }
                             DropdownMenu(pickMenu, { pickMenu = false }) {
                                 if (actions.info) DropdownMenuItem({ Text(stringResource(R.string.action_info)) }, { pickMenu = false; unpick(); onInfo(one) })
+                                if (actions.pin) DropdownMenuItem({ Text(stringResource(R.string.action_pin)) }, { pinning = one; unpick() })
+                                if (actions.unpin) DropdownMenuItem({ Text(stringResource(R.string.action_unpin)) }, { unpick(); scope.launch { c.pin(peerUserId, one.id, null) } })
                                 if (actions.edit) DropdownMenuItem({ Text(stringResource(R.string.action_edit)) }, { replyKey = null; if (editKey == null) parked = draft; editKey = one.pickKey(); draft = one.body; unpick() })
                                 if (actions.save) {
                                     DropdownMenuItem({ Text(stringResource(R.string.save)) }, { one.attachment?.let(save); unpick() })
@@ -374,6 +404,7 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
                             Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                             if (isGroup) memberLine?.let { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium) }
                             else if (peerUserId in typingSet) Text(stringResource(R.string.typing), style = MaterialTheme.typography.labelMedium)
+                            else if (!removed) presenceLine(context, seenBy[peerUserId], clock)?.let { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium) }
                         }
                     }
                 },
@@ -391,6 +422,7 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
                     IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, stringResource(R.string.menu)) }
                     DropdownMenu(menu, { menu = false }) {
                         DropdownMenuItem({ Text(stringResource(R.string.action_search)) }, { menu = false; onSearch() })
+                        if (waiting.isNotEmpty()) DropdownMenuItem({ Text(stringResource(R.string.scheduled_title)) }, { menu = false; showWaiting = true })
                         if (isGroup) {
                             DropdownMenuItem({ Text(stringResource(R.string.group_info)) }, { menu = false; onContact() })
                             DropdownMenuItem({ Text(stringResource(R.string.view_media)) }, { menu = false; onMedia() })
@@ -410,6 +442,10 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
         Column(Modifier.fillMaxSize().padding(pad).imePadding()) {
             if (isGroup && inGroup) GroupCallBanner(callBar, video = running?.video == true, people = ((running?.members ?: emptySet()) - selfId).map { people[it]?.displayName ?: unknown },
                 onJoin = { groupCall(running?.video == true) }, onOpen = { CallActivity.show(context) })
+            if (pins.isNotEmpty()) PinnedBar(pins, pinShown.coerceIn(0, pins.size - 1)) { m ->
+                if (!show(m.id)) Toast.makeText(context, R.string.pinned_not_here, Toast.LENGTH_SHORT).show()
+                pinShown = (pinShown.coerceIn(0, pins.size - 1) + 1) % pins.size   // the next tap leads to the pin before
+            }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 (wallpaper as? Wallpaper.Photo)?.let { WallpaperPhoto(it.path) }
                 LazyColumn(Modifier.fillMaxSize(), state = listState, reverseLayout = true,
@@ -468,6 +504,7 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
                                     }
                                 }
                                 MsgKind.SECURITY_CODE_CHANGED -> Notice(stringResource(R.string.notice_security_changed, name))
+                                MsgKind.PIN_NOTE -> Notice(pinNoteText(context, item.message, ::nameOf)) { show(item.message.body) }
                                 MsgKind.CHANGE -> Unit   // never stored for the screen
                             }
                         }
@@ -494,6 +531,7 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
             } else {
                 val answered = replyTo
                 val changed = editing
+                ScheduledBar(waiting) { showWaiting = true }
                 Composer(peerUserId, draft,
                     onDraftChange = {
                         draft = it.take(16_000)
@@ -510,21 +548,34 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
                             }
                         } else if (text.isNotEmpty()) {
                             val quote = answered?.quote(selfId)
-                            replyKey = null; draft = ""; lastTypingSent = 0
+                            val shown = preview?.takeIf { it.url == address }
+                            replyKey = null; draft = ""; lastTypingSent = 0; noPreviewFor = null
                             c.setTyping(peerUserId, false)
-                            scope.launch { c.sendText(peerUserId, text, quote); listState.animateScrollToItem(0) }
+                            scope.launch { c.sendText(peerUserId, text, quote, shown); listState.animateScrollToItem(0) }
                         }
                     },
                     takeCaption = { draft.trim().also { if (it.isNotEmpty()) { draft = ""; lastTypingSent = 0; c.setTyping(peerUserId, false) } } },
                     takeReply = { replyTo?.quote(selfId).also { replyKey = null } },
                     editing = changed != null,
-                    above = when {
-                        changed != null -> ({ ReplyBar(title = "", text = changed.body, editing = true, onClose = { stopEditing() }) })
-                        answered != null -> ({
-                            val q = answered.quote(selfId)
-                            ReplyBar(title = nameOf(q.sender), text = quoteText(q), editing = false, onClose = { replyKey = null }, media = q.media)
-                        })
-                        else -> null
+                    // a message for later is plain words: not while one is being changed or answered
+                    onLater = if (changed == null && answered == null) ({ scheduling = true }) else null,
+                    above = run {
+                        val link = preview?.takeIf { changed == null && it.url == address }
+                        when {
+                            changed != null -> ({ ReplyBar(title = "", text = changed.body, editing = true, onClose = { stopEditing() }) })
+                            answered != null || link != null -> ({
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    if (answered != null) {
+                                        val q = answered.quote(selfId)
+                                        ReplyBar(title = nameOf(q.sender), text = quoteText(q), editing = false, onClose = { replyKey = null }, media = q.media)
+                                    }
+                                    if (link != null) LinkCard(link, onOutgoing = false, modifier = Modifier.fillMaxWidth(), onClick = {}, trailing = {
+                                        IconButton({ noPreviewFor = link.url; preview = null }) { Icon(Icons.Filled.Close, stringResource(R.string.preview_remove)) }
+                                    })
+                                }
+                            })
+                            else -> null
+                        }
                     })
             }
         }
@@ -570,6 +621,30 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
             },
             dismissButton = { TextButton({ confirmExit = false }) { Text(stringResource(R.string.cancel)) } })
     }
+    pinning?.let { m ->
+        PinDialog(replaces = pins.size >= MAX_PINS && pins.none { it.id == m.id }, onDismiss = { pinning = null }) { lasts ->
+            pinning = null
+            scope.launch { c.pin(peerUserId, m.id, System.currentTimeMillis() + lasts) }
+        }
+    }
+    val resources = LocalResources.current
+    if (scheduling) ScheduleDialog(onDismiss = { scheduling = false }) { at ->
+        scheduling = false
+        val text = draft.trim()
+        if (text.isNotEmpty()) {
+            draft = ""; lastTypingSent = 0
+            c.setTyping(peerUserId, false)
+            scope.launch { c.schedule(peerUserId, text, at) }
+            Toast.makeText(context, resources.getString(R.string.schedule_done, scheduleText(at)), Toast.LENGTH_SHORT).show()
+        }
+    }
+    if (showWaiting) {
+        if (waiting.isEmpty()) showWaiting = false
+        else ScheduledListDialog(waiting, onDismiss = { showWaiting = false },
+            onSendNow = { id -> scope.launch { c.sendScheduledNow(id) } },
+            onMove = { id, at -> scope.launch { c.scheduled.move(id, at) } },
+            onDelete = { id -> scope.launch { c.scheduled.remove(id) } })
+    }
     if (confirmDelete) {
         AlertDialog(onDismissRequest = { confirmDelete = false },
             text = { Text(if (isGroup) stringResource(R.string.group_delete_confirm, name) else stringResource(R.string.delete_chat_confirm)) },
@@ -580,9 +655,10 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
 
 /** A date line or a note in the middle of the chat. */
 @Composable
-private fun Notice(text: String) {
+private fun Notice(text: String, onClick: (() -> Unit)? = null) {
     Box(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
-        Surface(color = FamilyChatTheme.chatColors.notice, shape = RoundedCornerShape(10.dp), shadowElevation = 1.dp) {
+        Surface(color = FamilyChatTheme.chatColors.notice, shape = RoundedCornerShape(10.dp), shadowElevation = 1.dp,
+            modifier = if (onClick != null) Modifier.clip(RoundedCornerShape(10.dp)).clickable(role = Role.Button, onClick = onClick) else Modifier) {
             Text(text, Modifier.padding(horizontal = 12.dp, vertical = 5.dp), style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
         }

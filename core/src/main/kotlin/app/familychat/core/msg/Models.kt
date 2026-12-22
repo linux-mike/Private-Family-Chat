@@ -1,5 +1,8 @@
 package app.familychat.core.msg
 
+import app.familychat.core.text.styled
+import app.familychat.protocol.LinkPreview
+import app.familychat.core.text.links
 import app.familychat.protocol.Quote
 
 import app.familychat.protocol.Attachment
@@ -16,7 +19,9 @@ enum class MsgStatus { PENDING, SENT, DELIVERED, READ, FAILED, RECEIVED, RECEIVE
  * [CHANGE]: a reaction, edit or deletion on its way to the other phones; the body is the change as JSON
  * ([app.familychat.protocol.Content.Change]). Never shown, and removed once it has arrived.
  */
-enum class MsgKind { TEXT, UNDECRYPTABLE, SECURITY_CODE_CHANGED, GROUP_NOTE, UNSUPPORTED, CALL, CHANGE }
+enum class MsgKind { TEXT, UNDECRYPTABLE, SECURITY_CODE_CHANGED, GROUP_NOTE, UNSUPPORTED, CALL, CHANGE,
+    /** "… pinned a message", a line in the chat: the body is the id of that message; who pinned it is the line's writer. */
+    PIN_NOTE }
 
 /** Where a file is on its way between this phone and the server. */
 enum class TransferState { NONE, IN_PROGRESS, DONE, FAILED }
@@ -94,6 +99,12 @@ data class ChatMessage(
     val deleted: Boolean = false,
     /** Starred on this phone (nobody else learns of it). */
     val starred: Boolean = false,
+    /** Pinned to the top of the chat until then (see [pinned]); null: not pinned. */
+    val pinnedUntil: Long? = null,
+    /** When it was last pinned or unpinned: an older instruction that arrives late changes nothing. */
+    val pinnedAt: Long? = null,
+    /** What a web address in the words leads to, as the sender found it. Shown through [shownPreview]. */
+    val preview: LinkPreview? = null,
     /** Who reacted with what: user id → emoji. */
     val reactions: Map<String, String> = emptyMap(),
 )
@@ -162,3 +173,26 @@ internal fun MsgStatus.mayReplace(current: MsgStatus): Boolean = when (this) {
 }
 
 fun outgoingStatusMayReplace(new: MsgStatus, current: MsgStatus): Boolean = new.mayReplace(current)
+
+/**
+ * The preview to show with this message: only while its address still stands in the words (an edit may have taken it
+ * out), so that a preview can never speak for an address the message does not contain.
+ */
+fun ChatMessage.shownPreview(): LinkPreview? = preview?.takeIf { p -> !deleted && links(styled(body).text).any { it.url == p.url } }
+
+/** The web address a message with these words gets its preview for: the first one in it. */
+fun previewAddress(body: String): String? = links(styled(body).text).firstOrNull()?.url
+
+/** How many messages a chat shows as pinned. One more takes the place of the oldest. */
+const val MAX_PINS = 3
+
+/** Whether this message is pinned to the top of its chat at [now]. A pin ends by itself. */
+fun ChatMessage.pinned(now: Long): Boolean = kind == MsgKind.TEXT && !deleted && (pinnedUntil ?: 0) > now
+
+/** The pinned messages among [messages] at [now]: the one pinned last comes first, [MAX_PINS] at most. */
+fun pinnedMessages(messages: List<ChatMessage>, now: Long): List<ChatMessage> =
+    messages.filter { it.pinned(now) }.sortedWith(compareByDescending<ChatMessage> { it.pinnedAt ?: 0 }.thenByDescending { it.sentAt }).take(MAX_PINS)
+
+/** The pinned messages that have to make room: all but the [MAX_PINS] pinned last. */
+fun pinnedMessagesBeyond(messages: List<ChatMessage>, now: Long): List<ChatMessage> =
+    messages.filter { it.pinned(now) }.sortedWith(compareByDescending<ChatMessage> { it.pinnedAt ?: 0 }.thenByDescending { it.sentAt }).drop(MAX_PINS)

@@ -40,7 +40,7 @@ class MessageActionsContentTest {
     }
 
     @Test fun `a kind of change a later version adds is dropped, not an error`() {
-        val later = Content.Change("c1", id, "pin", "86400000", 7)
+        val later = Content.Change("c1", id, "highlight", "86400000", 7)
         assertEquals(later, contentFromPaddedBytes(later.toPaddedBytes()))
         assertNull(later.sanitized())
     }

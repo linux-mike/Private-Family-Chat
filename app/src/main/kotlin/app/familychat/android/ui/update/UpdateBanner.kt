@@ -1,5 +1,6 @@
 package app.familychat.android.ui.update
 
+import app.familychat.android.update.Updater
 import android.widget.Toast
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -38,8 +39,7 @@ import app.familychat.android.update.UpdateState
 
 /** Says that a newer version waits on the server, fetches it and opens Android's installer. Nothing while up to date. */
 @Composable
-fun UpdateBanner(modifier: Modifier = Modifier) {
-    val updater = container().updater
+fun UpdateBanner(modifier: Modifier = Modifier, updater: Updater = container().updater) {
     val context = LocalContext.current
     val state by updater.state.collectAsStateWithLifecycle()
     // "Update" was tapped: when the file is here, the installer opens by itself — one tap, not two.
