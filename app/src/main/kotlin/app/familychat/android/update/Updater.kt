@@ -58,11 +58,13 @@ class Updater(
     private fun newer(r: AppRelease?) = r != null && UpdateCheck.isNewer(r, ownVersionCode)
 
     /**
-     * Asks the server, at most every six hours unless [force]. True: something newer is offered; false: nothing
-     * newer; null: the server could not be asked (nothing changes then).
+     * Asks the server. In the background at most every six hours; when the app is [opened], every time (but not
+     * again within a minute: coming back from the camera or a call is no new opening); with [force] always.
+     * True: something newer is offered; false: nothing newer; null: the server could not be asked (nothing changes then).
      */
-    suspend fun check(force: Boolean = false): Boolean? = asking.withLock {
-        askedAt?.let { if (!force && now() - it < CHECK_EVERY_MS) return state.value != UpdateState.None }
+    suspend fun check(force: Boolean = false, opened: Boolean = false): Boolean? = asking.withLock {
+        val fresh = if (opened) OPENED_EVERY_MS else CHECK_EVERY_MS
+        askedAt?.let { if (!force && now() - it < fresh) return state.value != UpdateState.None }
         val offered = try { release() } catch (e: CancellationException) { throw e } catch (e: Exception) { return null }
         askedAt = now()
         if (offered == null || !newer(offered)) {
@@ -149,5 +151,5 @@ class Updater(
         } catch (e: ActivityNotFoundException) { false } catch (e: IllegalArgumentException) { false }
     }
 
-    private companion object { const val CHECK_EVERY_MS = 6 * 3600_000L }
+    private companion object { const val CHECK_EVERY_MS = 6 * 3600_000L; const val OPENED_EVERY_MS = 60_000L }
 }

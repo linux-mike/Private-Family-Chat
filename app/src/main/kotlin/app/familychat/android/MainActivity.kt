@@ -99,8 +99,8 @@ class MainActivity : ComponentActivity() {
         // If Android refused the background start earlier, the app being visible makes it allowed now.
         val container = (application as FamilyChatApp).container
         if (container.session.value is Session.Active) ConnectionService.start(this)
-        // Updates come from the server, not a store: look for one when the app is opened (at most every few hours).
-        container.scope.launch { container.updater.check() }
+        // Updates come from the server, not a store: every time the app is opened it looks whether there is one.
+        container.scope.launch { container.updater.check(opened = true) }
         // The banner above the chats says it now.
         app.familychat.android.update.hideUpdateNotification(this)
         // A call is ringing and the app was opened by hand (its notifications may be switched off, so there was no

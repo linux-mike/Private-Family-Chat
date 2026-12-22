@@ -64,6 +64,28 @@ class UpdaterTest {
         assertTrue(u.file.readBytes().contentEquals(apk))
     }
 
+    @Test fun openingTheAppAsksTheServerEvenIfItWasAskedNotLongAgo() = runBlocking {
+        var now = 0L
+        var offer: AppRelease? = null
+        val u = Updater(dir, 6, scope, { now }, release = { asked++; offer }, download = { _, _, _ -> })
+        assertEquals(false, u.check())                      // in the background, an hour ago: nothing newer
+        now += 3600_000; offer = newer                      // meanwhile a version was published
+        assertEquals(false, u.check(), "the background does not ask again so soon")
+        assertEquals(1, asked)
+        assertEquals(true, u.check(opened = true), "whoever opens the app sees what there is")
+        assertEquals(UpdateState.Available(newer), u.state.value)
+        assertEquals(2, asked)
+    }
+
+    @Test fun comingBackToTheAppWithinAMomentDoesNotAskAgain() = runBlocking {
+        var now = 0L
+        val u = updater(offer = newer, now = { now })
+        u.check(opened = true); now += 5_000; u.check(opened = true)   // back from the camera, from a photo, from a call
+        assertEquals(1, asked)
+        now += 60_000; u.check(opened = true)
+        assertEquals(2, asked)
+    }
+
     @Test fun aDownloadThatDoesNotMatchIsThrownAway() = runBlocking {
         val u = updater(offer = newer, served = apk.copyOf().also { it[5] = 0 })
         u.check(); u.fetch()
