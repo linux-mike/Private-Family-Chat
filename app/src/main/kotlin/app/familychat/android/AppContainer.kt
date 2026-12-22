@@ -1,5 +1,6 @@
 package app.familychat.android
 
+import app.familychat.android.ui.theme.ChatLookSetting
 import app.familychat.android.ui.theme.ThemeSetting
 import app.familychat.core.msg.TransferState
 import app.familychat.core.msg.OutgoingAttachment
@@ -121,6 +122,7 @@ class AppContainer(private val app: Application) {
     val updateNotice = UpdateNotice(app.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE),
         show = { showUpdateNotification(app, it) }, hide = { hideUpdateNotification(app) })
     val files = MediaFiles(app)
+    val chatLook = ChatLookSetting(app.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE), java.io.File(app.filesDir, "look"))
     val voiceRecorder = VoiceRecorder(app, files)
     val voicePlayer = VoicePlayer()
     /** Per chat: how many picked files are still being made ready (a photo shrunk, a video converted). */
@@ -404,6 +406,11 @@ class AppContainer(private val app: Application) {
             }
         }
     }
+
+    // The wallpaper photo is too large for the cache of small pictures and is wanted in every chat: kept by itself.
+    @Volatile private var wallpaperShown: Pair<String, ImageBitmap>? = null
+    fun cachedWallpaper(path: String): ImageBitmap? = wallpaperShown?.takeIf { it.first == path }?.second
+    suspend fun wallpaper(path: String): ImageBitmap? = cachedWallpaper(path) ?: picture(path, video = false, maxPx = 1600)?.also { wallpaperShown = path to it }
 
     /** [picture] if it is already in memory, without waiting: lets a list scroll back without a flicker. */
     fun cachedPicture(path: String, maxPx: Int): ImageBitmap? = thumbs.get("$path@$maxPx")?.asImageBitmap()

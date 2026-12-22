@@ -44,7 +44,7 @@ Each block is one or more releases; backup stays last.
 
 | # | Block | Content |
 |---|---|---|
-| 1 | Messages | **done in 0.7.0:** reply by swipe, reactions, edit, delete for everyone and for me, forward, star (with the list of starred messages), copy, the restyled chat, dark look as the default with a Theme choice · **open:** pin; message info, search, bold/italic formatting, link previews, drafts; online / last seen, wallpaper and font size, scheduled messages |
+| 1 | Messages | **done in 0.7.0:** reply by swipe, reactions, edit, delete for everyone and for me, forward, star (with the list of starred messages), copy, the restyled chat, dark look as the default with a Theme choice · **done in 0.7.1:** bold / italic / strikethrough / code formatting and tappable web addresses, drafts, search (all chats or one chat), message info (delivered and read times, per member in a group), chat wallpaper and font size · **open:** pin, link previews, online / last seen, scheduled messages |
 | 2 | Chat list | archive, pin, mark unread, mute, filters, clear chat, block and report |
 | 3 | Sharing | location (current and live, on the free OpenStreetMap maps), contact cards, polls, events; photo editor before sending; video recording in the in-app camera, HD switch, round video notes; files over 100 MB, auto-download rules |
 | 4 | Voice messages | waveform, "played" marker, playing on after leaving the chat |

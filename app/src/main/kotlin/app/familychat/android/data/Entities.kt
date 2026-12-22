@@ -110,6 +110,9 @@ data class MessageEntity(
     val editedAt: Long? = null,
     @ColumnInfo(defaultValue = "0") val deleted: Boolean = false,
     @ColumnInfo(defaultValue = "0") val starred: Boolean = false,
+    /** When this phone learned that an outgoing message arrived, and that it was read (schema version 6). */
+    val deliveredAt: Long? = null,
+    val readAt: Long? = null,
     /** Who reacted with what, as a JSON object (user id → emoji); null for none. */
     val reactions: String? = null,
 )
@@ -135,7 +138,13 @@ data class GroupMemberEntity(val groupId: String, val userId: String, val admin:
 
 /** How far one outgoing group message has got with one member; [status] is a `MsgStatus` name. */
 @Entity(tableName = "deliveries", primaryKeys = ["messageId", "userId"], indices = [Index("userId", "status")])
-data class DeliveryEntity(val messageId: String, val userId: String, val status: String)
+data class DeliveryEntity(val messageId: String, val userId: String, val status: String,
+                          /** When this phone learned of it (schema version 6). */
+                          val deliveredAt: Long? = null, val readAt: Long? = null)
+
+/** What someone has written in a chat but not sent yet (schema version 6). */
+@Entity(tableName = "drafts")
+data class DraftEntity(@PrimaryKey val peerUserId: String, val text: String, val updatedAt: Long)
 
 /** A delivered/read receipt that still has to be sent. [messageIds] is a JSON array of strings. */
 @Entity(tableName = "receipts")

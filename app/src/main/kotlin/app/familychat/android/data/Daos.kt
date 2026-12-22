@@ -183,12 +183,24 @@ abstract class MessageDao {
     @Query("UPDATE messages SET status = :status WHERE peerUserId = :peerUserId AND outgoing = :outgoing AND id = :id")
     protected abstract suspend fun setStatus(peerUserId: String, outgoing: Boolean, id: String, status: String): Int
 
-    /** Sets the status of outgoing message [id] if [mayReplace] (new, current) allows it; true if it changed. */
+    @Query("UPDATE messages SET deliveredAt = COALESCE(deliveredAt, :at) WHERE outgoing = 1 AND id = :id")
+    protected abstract suspend fun noteDelivered(id: String, at: Long)
+
+    /** What was read has arrived, too. */
+    @Query("UPDATE messages SET readAt = COALESCE(readAt, :at), deliveredAt = COALESCE(deliveredAt, :at) WHERE outgoing = 1 AND id = :id")
+    protected abstract suspend fun noteRead(id: String, at: Long)
+
+    /**
+     * Sets the status of outgoing message [id] if [mayReplace] (new, current) allows it; true if it changed.
+     * [at] is kept as the moment it was delivered or read, for "message info".
+     */
     @Transaction
-    open suspend fun updateOutgoingStatus(id: String, status: String, mayReplace: (current: String) -> Boolean): Boolean {
+    open suspend fun updateOutgoingStatus(id: String, status: String, at: Long, mayReplace: (current: String) -> Boolean): Boolean {
         val current = outgoing(id) ?: return false
         if (!mayReplace(current.status)) return false
-        return setStatus(current.peerUserId, true, id, status) > 0
+        if (setStatus(current.peerUserId, true, id, status) == 0) return false
+        when (status) { "DELIVERED" -> noteDelivered(id, at); "READ" -> noteRead(id, at) }
+        return true
     }
 
     @Query("SELECT * FROM messages WHERE outgoing = 1 AND kind IN ('TEXT', 'GROUP_NOTE', 'CHANGE') AND status = 'PENDING' ORDER BY localOrder")
@@ -228,20 +240,57 @@ abstract class MessageDao {
     @Query("SELECT * FROM deliveries WHERE messageId = :messageId")
     abstract suspend fun deliveries(messageId: String): List<DeliveryEntity>
 
+    @Query("SELECT * FROM deliveries WHERE messageId = :messageId")
+    abstract fun deliveriesFlow(messageId: String): Flow<List<DeliveryEntity>>
+
+    @Query("SELECT * FROM messages WHERE outgoing = 1 AND id = :id ORDER BY localOrder LIMIT 1")
+    abstract fun outgoingFlow(id: String): Flow<MessageEntity?>
+
     @Query("SELECT status FROM deliveries WHERE messageId = :messageId AND userId = :userId")
     protected abstract suspend fun deliveryStatus(messageId: String, userId: String): String?
 
     @Query("UPDATE deliveries SET status = :status WHERE messageId = :messageId AND userId = :userId")
     protected abstract suspend fun setDeliveryStatus(messageId: String, userId: String, status: String)
 
-    /** Sets one delivery's status if [mayReplace] (current) allows it; true if it changed. */
+    @Query("UPDATE deliveries SET deliveredAt = COALESCE(deliveredAt, :at) WHERE messageId = :messageId AND userId = :userId")
+    protected abstract suspend fun noteDeliveredTo(messageId: String, userId: String, at: Long)
+
+    @Query("UPDATE deliveries SET readAt = COALESCE(readAt, :at), deliveredAt = COALESCE(deliveredAt, :at) WHERE messageId = :messageId AND userId = :userId")
+    protected abstract suspend fun noteReadBy(messageId: String, userId: String, at: Long)
+
+    /** Sets one delivery's status if [mayReplace] (current) allows it; true if it changed. [at]: see [updateOutgoingStatus]. */
     @Transaction
-    open suspend fun updateDelivery(messageId: String, userId: String, status: String, mayReplace: (current: String) -> Boolean): Boolean {
+    open suspend fun updateDelivery(messageId: String, userId: String, status: String, at: Long, mayReplace: (current: String) -> Boolean): Boolean {
         val current = deliveryStatus(messageId, userId) ?: return false
         if (!mayReplace(current)) return false
         setDeliveryStatus(messageId, userId, status)
+        when (status) { "DELIVERED" -> noteDeliveredTo(messageId, userId, at); "READ" -> noteReadBy(messageId, userId, at) }
         return true
     }
+
+    // ---- drafts
+
+    @Query("SELECT * FROM drafts")
+    abstract fun draftsFlow(): Flow<List<DraftEntity>>
+
+    @Query("SELECT text FROM drafts WHERE peerUserId = :peerUserId")
+    abstract suspend fun draft(peerUserId: String): String?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    abstract suspend fun putDraft(draft: DraftEntity)
+
+    @Query("DELETE FROM drafts WHERE peerUserId = :peerUserId")
+    abstract suspend fun deleteDraft(peerUserId: String)
+
+    // ---- search
+
+    /**
+     * Messages with words older than [before] (a `localOrder`), newest first, a page at a time: the words are compared
+     * outside the database (see the store). Paged by position, not by count, so that a message arriving meanwhile
+     * cannot push one into two pages.
+     */
+    @Query("SELECT * FROM messages WHERE kind = 'TEXT' AND deleted = 0 AND body != '' AND localOrder < :before ORDER BY localOrder DESC LIMIT :limit")
+    abstract suspend fun textPage(before: Long, limit: Int): List<MessageEntity>
 
     /** The newest [limit] outgoing messages whose delivery to [userId] is SENT, newest first. */
     @Query(
@@ -321,6 +370,7 @@ abstract class MessageDao {
     open suspend fun deleteChat(peerUserId: String) {
         deleteChatDeliveries(peerUserId)
         deleteMessages(peerUserId)
+        deleteDraft(peerUserId)
         deleteRemovedContact(peerUserId)
         forgetGroupOfChat(peerUserId)
         deleteGroupMembersOfChat(peerUserId)

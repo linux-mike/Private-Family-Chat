@@ -106,6 +106,13 @@ class MigrationTest {
             assertTrue(store.update("bob-id", false, "m1") { it.copy(starred = true, reactions = mapOf("me-id" to "👍")) })
             assertEquals(mapOf("me-id" to "👍"), store.message("bob-id", false, "m1")!!.reactions)
             assertEquals(listOf("m1"), store.starred().first().map { it.id })
+            // and drafts, and the times a message was delivered and read (schema version 6): none for what came before
+            assertEquals(emptyMap(), store.drafts().first())
+            store.setDraft("bob-id", "not sent yet")
+            assertEquals("not sent yet", store.draft("bob-id"))
+            assertEquals(null to null, store.info("m2")!!.let { it.deliveredAt to it.readAt })
+            assertEquals(listOf(null), store.info("m2")!!.members.map { it.deliveredAt })
+            assertEquals(listOf("m2"), store.search("HELLO BOB").map { it.id })
         } finally {
             db.close()
         }

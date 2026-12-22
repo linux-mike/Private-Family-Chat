@@ -2,6 +2,13 @@
 
 package app.familychat.android.ui.chat
 
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.AnnotatedString
+import app.familychat.android.ui.theme.LocalChatFontScale
+import app.familychat.core.text.styled
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
@@ -106,6 +113,8 @@ fun reactionChips(reactions: Map<String, String>): List<Pair<String, Int>> =
 data class SelectionActions(
     val reply: Boolean, val react: Boolean, val copy: Boolean, val forward: Boolean, val star: Boolean, val unstar: Boolean,
     val edit: Boolean, val deleteForEveryone: Boolean, val save: Boolean,
+    /** "Message info": how far one's own message got. */
+    val info: Boolean = false,
 )
 
 /**
@@ -125,6 +134,7 @@ fun selectionActions(selected: List<ChatMessage>, now: Long, editWindowMs: Long,
         edit = canSend && one != null && one.outgoing && one.attachment?.kind != AttachmentKind.VOICE && now - one.sentAt <= editWindowMs,
         deleteForEveryone = canSend && live && selected.all { it.outgoing && now - it.sentAt <= deleteWindowMs },
         save = one?.filePath() != null,
+        info = one != null && one.outgoing,
     )
 }
 
@@ -154,8 +164,14 @@ internal fun Bubble(
     m: ChatMessage, selfId: String, nameOf: (String) -> String,
     inGroupChat: Boolean = false, sender: Sender? = null, endsRun: Boolean = true,
     onTap: () -> Unit, onLongPress: () -> Unit, onQuote: () -> Unit, onReactions: () -> Unit,
+    /** A tap on a web address opens it. Off while messages are being picked: then a tap picks, wherever it lands. */
+    linksOpen: Boolean = true,
 ) {
     val colors = FamilyChatTheme.chatColors
+    // The address under the finger, noted when it comes down: the bubble's own tap then opens it. The words take no
+    // touches for themselves, so a long press on an address still picks the message.
+    val touched = remember { arrayOfNulls<String>(1) }
+    val opener = LocalUriHandler.current
     val failed = m.outgoing && m.status == MsgStatus.FAILED && !m.deleted
     val att = m.attachment
     val picture = att != null && (att.kind == AttachmentKind.IMAGE || att.kind == AttachmentKind.VIDEO)
@@ -179,7 +195,10 @@ internal fun Bubble(
             Column(
                 Modifier.widthIn(max = widest).width(IntrinsicSize.Max)
                     .shadow(1.dp, shape).clip(shape).background(bg)
-                    .combinedClickable(onClick = onTap, onLongClick = onLongPress)
+                    .combinedClickable(onClick = {
+                        val url = touched[0].also { touched[0] = null }
+                        if (url != null && linksOpen) { try { opener.openUri(url) } catch (e: Exception) { /* nothing on this phone opens it */ } } else onTap()
+                    }, onLongClick = { touched[0] = null; onLongPress() })
                     .padding(horizontal = side, vertical = if (picture) 4.dp else 6.dp),
             ) {
                 val inset = if (picture) Modifier.padding(horizontal = 6.dp) else Modifier
@@ -208,7 +227,7 @@ internal fun Bubble(
                     }
                     m.body.isNotEmpty() -> {
                         val big = att == null && quote == null && remember(m.body) { isBigEmoji(m.body) }
-                        FlowingText(m.body, fg, big, inset, meta)
+                        FlowingText(m.body, fg, big, inset, meta) { touched[0] = it }
                     }
                     else -> Box(inset.align(Alignment.End).padding(top = 2.dp)) { meta() }
                 }
@@ -231,10 +250,18 @@ private fun Meta(m: ChatMessage, color: Color, failure: String?) {
 
 /** The message's words with the time flowing after them: beside the last line when there is room, under it otherwise. */
 @Composable
-private fun FlowingText(text: String, color: Color, big: Boolean, modifier: Modifier, meta: @Composable () -> Unit) {
+private fun FlowingText(text: String, color: Color, big: Boolean, modifier: Modifier, meta: @Composable () -> Unit, onTouch: (url: String?) -> Unit = {}) {
     val result = remember { arrayOfNulls<TextLayoutResult>(1) }
-    val style = if (big) MaterialTheme.typography.bodyLarge.copy(fontSize = 34.sp, lineHeight = 42.sp) else MaterialTheme.typography.bodyLarge
-    Layout(content = { Text(text, color = color, style = style, onTextLayout = { result[0] = it }); meta() }, modifier = modifier,
+    val scale = LocalChatFontScale.current
+    val base = MaterialTheme.typography.bodyLarge
+    val style = if (big) base.copy(fontSize = 34.sp * scale, lineHeight = 42.sp * scale) else base.copy(fontSize = base.fontSize * scale, lineHeight = base.lineHeight * scale)
+    val code = color.copy(alpha = 0.12f)
+    // a web address is written in the words' own colour, underlined: readable on every bubble
+    val words = remember(text, color, big) { if (big) AnnotatedString(text) else richText(text, linkColor = color, codeBackground = code) }
+    val watch = Modifier.pointerInput(Unit) {
+        awaitEachGesture { onTouch(result[0]?.urlAt(awaitFirstDown(requireUnconsumed = false).position)) }   // looks only: nothing is consumed
+    }
+    Layout(content = { Text(words, watch, color = color, style = style, onTextLayout = { result[0] = it }); meta() }, modifier = modifier,
         measurePolicy = remember { FlowPolicy { result[0] } })
 }
 
@@ -307,7 +334,7 @@ private fun QuoteBlock(q: Quote, onOutgoing: Boolean, name: String, onClick: () 
             Text(name, color = accent, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 mediaIcon(q.media)?.let { Icon(it, null, Modifier.size(14.dp), tint = words); Spacer(Modifier.width(4.dp)) }
-                Text(quoteText(q), color = words, style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                Text(styled(quoteText(q)).text, color = words, style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
             }
         }
     }

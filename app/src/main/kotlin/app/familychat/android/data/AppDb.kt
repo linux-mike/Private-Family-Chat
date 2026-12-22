@@ -25,6 +25,7 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         GroupEntity::class,
         GroupMemberEntity::class,
         DeliveryEntity::class,
+        DraftEntity::class,
         SessionEntity::class,
         PreKeyEntity::class,
         SignedPreKeyEntity::class,
@@ -33,7 +34,7 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         IdentityEntity::class,
         SenderKeyEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = true,
 )
 abstract class AppDb : RoomDatabase() {
@@ -94,6 +95,17 @@ abstract class AppDb : RoomDatabase() {
             }
         }
 
+        /** Drafts, and when a message was delivered and read (for "message info"). Existing rows stay as they are. */
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE messages ADD COLUMN deliveredAt INTEGER")
+                db.execSQL("ALTER TABLE messages ADD COLUMN readAt INTEGER")
+                db.execSQL("ALTER TABLE deliveries ADD COLUMN deliveredAt INTEGER")
+                db.execSQL("ALTER TABLE deliveries ADD COLUMN readAt INTEGER")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `drafts` (`peerUserId` TEXT NOT NULL, `text` TEXT NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`peerUserId`))")
+            }
+        }
+
         /**
          * Opens (creating if necessary) the encrypted database [name] in the app's database
          * directory. Keep one instance per process and file. The file itself is opened lazily on
@@ -108,7 +120,7 @@ abstract class AppDb : RoomDatabase() {
             val factory = SupportOpenHelperFactory(key.copyOf(), null, false)
             return Room.databaseBuilder(context.applicationContext, AppDb::class.java, name)
                 .openHelperFactory(factory)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .build()
         }
     }

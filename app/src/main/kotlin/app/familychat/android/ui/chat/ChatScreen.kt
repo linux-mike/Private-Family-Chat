@@ -2,6 +2,17 @@
 
 package app.familychat.android.ui.chat
 
+import androidx.compose.foundation.Image
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.ContentScale
+import app.familychat.android.ui.theme.LocalChatFontScale
+import app.familychat.android.ui.theme.Wallpaper
+import kotlinx.coroutines.delay
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.shape.CircleShape
@@ -160,7 +171,15 @@ fun StatusTick(status: MsgStatus, onBubble: Boolean, modifier: Modifier = Modifi
 private fun ChatMessage.pickKey(): String = (if (outgoing) "o" else "i") + id
 
 @Composable
-fun ChatScreen(peerUserId: String, onBack: () -> Unit, onContact: () -> Unit, onMedia: () -> Unit, onView: (ChatMessage) -> Unit, onOpenChat: (String) -> Unit = {}) {
+fun ChatScreen(peerUserId: String, onBack: () -> Unit, onContact: () -> Unit, onMedia: () -> Unit, onView: (ChatMessage) -> Unit, onOpenChat: (String) -> Unit = {},
+               onInfo: (ChatMessage) -> Unit = {}, onSearch: () -> Unit = {}) {
+    val size by container().chatLook.fontSize.collectAsStateWithLifecycle()
+    CompositionLocalProvider(LocalChatFontScale provides size.scale) { ChatContent(peerUserId, onBack, onContact, onMedia, onView, onOpenChat, onInfo, onSearch) }
+}
+
+@Composable
+private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () -> Unit, onMedia: () -> Unit, onView: (ChatMessage) -> Unit, onOpenChat: (String) -> Unit,
+                        onInfo: (ChatMessage) -> Unit, onSearch: () -> Unit) {
     val c = container()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -193,6 +212,9 @@ fun ChatScreen(peerUserId: String, onBack: () -> Unit, onContact: () -> Unit, on
     }
     var confirmExit by remember { mutableStateOf(false) }
     var draft by rememberSaveable(peerUserId) { mutableStateOf("") }
+    var draftLoaded by rememberSaveable(peerUserId) { mutableStateOf(false) }
+    // While a message is being changed the input bar holds its words; what was written before waits here.
+    var parked by rememberSaveable(peerUserId) { mutableStateOf("") }
     var menu by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var resumed by remember { mutableStateOf(false) }
@@ -223,9 +245,21 @@ fun ChatScreen(peerUserId: String, onBack: () -> Unit, onContact: () -> Unit, on
     LaunchedEffect(picked, selected.size) { if (picked.isNotEmpty() && selected.isEmpty()) unpick() }
     LaunchedEffect(flash) { if (flash != null) { delay(1400); flash = null } }
     BackHandler(enabled = picked.isNotEmpty()) { unpick() }
-    fun stopEditing() { if (editKey != null) { editKey = null; draft = "" } }
+    // What was written here and not sent is kept for the next visit — but not the words of a message being changed.
+    LaunchedEffect(peerUserId) {
+        if (!draftLoaded) { val kept = c.messages.draft(peerUserId); if (draft.isEmpty() && editKey == null) draft = kept; draftLoaded = true }
+    }
+    val toKeep = if (editKey == null) draft else parked
+    LaunchedEffect(toKeep, draftLoaded) { if (draftLoaded) { delay(400); c.messages.setDraft(peerUserId, toKeep) } }
+    val unsent by rememberUpdatedState(if (draftLoaded) toKeep else null)
+    DisposableEffect(peerUserId) { onDispose { unsent?.let { text -> c.scope.launch { c.messages.setDraft(peerUserId, text) } } } }
+    // Once it is known that nothing can be written here any more, words left unsent would only sit in the chat list for good.
+    val knownClosed = !canSend && (if (isGroup) group != null else contact != null)
+    LaunchedEffect(knownClosed, draftLoaded) { if (knownClosed && draftLoaded) { editKey = null; parked = ""; draft = "" } }
+    fun leaveEdit() { editKey = null; draft = parked; parked = "" }
+    fun stopEditing() { if (editKey != null) leaveEdit() }
     // What was being edited has gone (deleted meanwhile): its words are not left behind to be sent as a new message.
-    LaunchedEffect(stored != null, editKey, editing == null) { if (stored != null && editKey != null && editing == null) { editKey = null; draft = "" } }
+    LaunchedEffect(stored != null, editKey, editing == null) { if (stored != null && editKey != null && editing == null) leaveEdit() }
 
     fun tap(m: ChatMessage) {
         val a = m.attachment
@@ -296,8 +330,9 @@ fun ChatScreen(peerUserId: String, onBack: () -> Unit, onContact: () -> Unit, on
         StartGroupCallDialog(name, video, onDismiss = { askGroupCall = null }) { askGroupCall = null; groupId?.let { CallActivity.callGroup(context, it, video) } }
     }
 
+    val wallpaper by c.chatLook.wallpaper.collectAsStateWithLifecycle()
     Scaffold(
-        containerColor = chatColors.chatBackground,
+        containerColor = (wallpaper as? Wallpaper.Plain)?.let { Color(it.argb) } ?: chatColors.chatBackground,
         topBar = {
             if (picked.isNotEmpty()) {
                 // Messages are picked: the bar offers what can be done with them.
@@ -316,10 +351,11 @@ fun ChatScreen(peerUserId: String, onBack: () -> Unit, onContact: () -> Unit, on
                             Icon(Icons.Filled.ContentCopy, stringResource(R.string.copy))
                         }
                         if (actions.forward) IconButton(onClick = { forwarding = selected }) { Icon(Icons.AutoMirrored.Filled.Forward, stringResource(R.string.action_forward)) }
-                        if (one != null && (actions.edit || actions.save)) {
+                        if (one != null && (actions.edit || actions.save || actions.info)) {
                             IconButton(onClick = { pickMenu = true }) { Icon(Icons.Filled.MoreVert, stringResource(R.string.menu)) }
                             DropdownMenu(pickMenu, { pickMenu = false }) {
-                                if (actions.edit) DropdownMenuItem({ Text(stringResource(R.string.action_edit)) }, { replyKey = null; editKey = one.pickKey(); draft = one.body; unpick() })
+                                if (actions.info) DropdownMenuItem({ Text(stringResource(R.string.action_info)) }, { pickMenu = false; unpick(); onInfo(one) })
+                                if (actions.edit) DropdownMenuItem({ Text(stringResource(R.string.action_edit)) }, { replyKey = null; if (editKey == null) parked = draft; editKey = one.pickKey(); draft = one.body; unpick() })
                                 if (actions.save) {
                                     DropdownMenuItem({ Text(stringResource(R.string.save)) }, { one.attachment?.let(save); unpick() })
                                     DropdownMenuItem({ Text(stringResource(R.string.share)) }, { val path = one.filePath(); if (path != null) shareFile(context, path, one.attachment!!.mime); unpick() })
@@ -354,6 +390,7 @@ fun ChatScreen(peerUserId: String, onBack: () -> Unit, onContact: () -> Unit, on
                     }
                     IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, stringResource(R.string.menu)) }
                     DropdownMenu(menu, { menu = false }) {
+                        DropdownMenuItem({ Text(stringResource(R.string.action_search)) }, { menu = false; onSearch() })
                         if (isGroup) {
                             DropdownMenuItem({ Text(stringResource(R.string.group_info)) }, { menu = false; onContact() })
                             DropdownMenuItem({ Text(stringResource(R.string.view_media)) }, { menu = false; onMedia() })
@@ -374,6 +411,7 @@ fun ChatScreen(peerUserId: String, onBack: () -> Unit, onContact: () -> Unit, on
             if (isGroup && inGroup) GroupCallBanner(callBar, video = running?.video == true, people = ((running?.members ?: emptySet()) - selfId).map { people[it]?.displayName ?: unknown },
                 onJoin = { groupCall(running?.video == true) }, onOpen = { CallActivity.show(context) })
             Box(Modifier.weight(1f).fillMaxWidth()) {
+                (wallpaper as? Wallpaper.Photo)?.let { WallpaperPhoto(it.path) }
                 LazyColumn(Modifier.fillMaxSize(), state = listState, reverseLayout = true,
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -398,6 +436,7 @@ fun ChatScreen(peerUserId: String, onBack: () -> Unit, onContact: () -> Unit, on
                                                 inGroupChat = isGroup,
                                                 sender = m.senderUserId?.takeIf { isGroup && !m.outgoing && key in runs.first }?.let { id -> Sender(id, nameOf(id), people[id]?.avatarVersion ?: 0) },
                                                 endsRun = key in runs.second,
+                                                linksOpen = picked.isEmpty(),
                                                 onTap = { if (picked.isNotEmpty()) toggle(m) else tap(m) },
                                                 onLongPress = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); toggle(m) },
                                                 onQuote = {
@@ -466,7 +505,7 @@ fun ChatScreen(peerUserId: String, onBack: () -> Unit, onContact: () -> Unit, on
                         val text = draft.trim()
                         if (changed != null) {
                             if (text.isNotEmpty()) {
-                                editKey = null; draft = ""
+                                leaveEdit()
                                 if (text != changed.body) scope.launch { c.editMessage(peerUserId, changed.id, text) }
                             }
                         } else if (text.isNotEmpty()) {
@@ -534,7 +573,7 @@ fun ChatScreen(peerUserId: String, onBack: () -> Unit, onContact: () -> Unit, on
     if (confirmDelete) {
         AlertDialog(onDismissRequest = { confirmDelete = false },
             text = { Text(if (isGroup) stringResource(R.string.group_delete_confirm, name) else stringResource(R.string.delete_chat_confirm)) },
-            confirmButton = { TextButton({ confirmDelete = false; scope.launch { c.deleteChat(peerUserId) }; onBack() }) { Text(stringResource(R.string.delete)) } },
+            confirmButton = { TextButton({ confirmDelete = false; editKey = null; parked = ""; draft = ""; scope.launch { c.deleteChat(peerUserId) }; onBack() }) { Text(stringResource(R.string.delete)) } },
             dismissButton = { TextButton({ confirmDelete = false }) { Text(stringResource(R.string.cancel)) } })
     }
 }
@@ -561,5 +600,18 @@ private fun EncryptedNotice() {
                 Text(stringResource(R.string.chat_encrypted_notice), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSecondaryContainer)
             }
         }
+    }
+}
+
+/** This person's own photo behind the messages, toned down so that the bubbles and the notes on it stay readable. */
+@Composable
+private fun WallpaperPhoto(path: String) {
+    val c = container()
+    var picture by remember(path) { mutableStateOf(c.cachedWallpaper(path)) }
+    LaunchedEffect(path) { if (picture == null) picture = c.wallpaper(path) }
+    val dark = FamilyChatTheme.chatColors.chatBackground.luminance() < 0.5f
+    picture?.let {
+        Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop,
+            colorFilter = ColorFilter.tint(if (dark) Color.Black.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.2f), BlendMode.SrcAtop))
     }
 }

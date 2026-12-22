@@ -127,6 +127,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun MainNav(account: AccountEntity, chatToOpen: String?, onChatOpened: () -> Unit) {
     val nav = rememberNavController()
+    val appContainer = app.familychat.android.ui.common.container()
     // A group's chat id has a colon in it: encoded, so that it stays one piece of the route.
     fun openChat(id: String) = nav.navigate("chat/${Uri.encode(id)}") { popUpTo("chats"); launchSingleTop = true }
     LaunchedEffect(chatToOpen) {
@@ -140,13 +141,14 @@ private fun MainNav(account: AccountEntity, chatToOpen: String?, onChatOpened: (
         composable("chats") {
             HomeScreen(account.isAdmin, onOpenChat = ::openChat, onNewChat = { nav.navigate("members") }, onNewGroup = { nav.navigate("newgroup") },
                 onProfile = { nav.navigate("profile") }, onInvite = { nav.navigate("invite") }, onSettings = { nav.navigate("settings") },
-                onNewCall = { nav.navigate("newcall") }, onStarred = { nav.navigate("starred") })
+                onNewCall = { nav.navigate("newcall") }, onStarred = { nav.navigate("starred") }, onSearch = { nav.navigate("search") })
         }
         composable("chat/{id}") { entry ->
             val id = entry.arguments?.getString("id").orEmpty()
             val groupId = groupIdOf(id)
             ChatScreen(id, onBack = back, onContact = { nav.navigate(if (groupId != null) "group/$groupId" else "contact/$id") },
-                onMedia = { media(id) }, onView = { view(id, it) }, onOpenChat = ::openChat)
+                onMedia = { media(id) }, onView = { view(id, it) }, onOpenChat = ::openChat,
+                onInfo = { nav.navigate("info/${Uri.encode(id)}/${Uri.encode(it.id)}") }, onSearch = { nav.navigate("search/${Uri.encode(id)}") })
         }
         composable("members") { MembersScreen(onBack = back, onPick = ::openChat, onNewGroup = { nav.navigate("newgroup") }) }
         composable("newgroup") { NewGroupScreen(onBack = back, onCreated = ::openChat) }
@@ -177,8 +179,21 @@ private fun MainNav(account: AccountEntity, chatToOpen: String?, onChatOpened: (
                 nav.navigate("chat/${Uri.encode(chatId)}") { launchSingleTop = true }
             }
         }
+        // A hit of a search: its chat, at that message. From a search inside a chat that is the chat underneath.
+        fun openAt(chatId: String, messageId: String) {
+            appContainer.focus.value = chatId to messageId
+            nav.navigate("chat/${Uri.encode(chatId)}") { popUpTo("chats"); launchSingleTop = true }
+        }
+        composable("search") { app.familychat.android.ui.search.SearchScreen(null, onBack = back, onOpen = ::openAt) }
+        composable("search/{chat}") { entry ->
+            app.familychat.android.ui.search.SearchScreen(entry.arguments?.getString("chat").orEmpty(), onBack = back, onOpen = ::openAt)
+        }
+        composable("info/{chat}/{message}") { entry ->
+            app.familychat.android.ui.chat.MessageInfoScreen(entry.arguments?.getString("chat").orEmpty(), entry.arguments?.getString("message").orEmpty(), onBack = back)
+        }
+        composable("wallpaper") { app.familychat.android.ui.settings.WallpaperScreen(onBack = back) }
         composable("profile") { ProfileScreen(account, onBack = back) }
         composable("invite") { InviteScreen(onBack = back) }
-        composable("settings") { SettingsScreen(onBack = back) }
+        composable("settings") { SettingsScreen(onBack = back, onWallpaper = { nav.navigate("wallpaper") }) }
     }
 }

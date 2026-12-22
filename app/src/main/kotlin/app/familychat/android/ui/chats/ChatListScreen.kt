@@ -56,6 +56,7 @@ fun ChatList(modifier: Modifier = Modifier, onOpenChat: (String) -> Unit) {
     val chats by c.messages.chats().collectAsStateWithLifecycle(initialValue = null)
     val people by c.contacts.byId().collectAsStateWithLifecycle(initialValue = emptyMap())
     val names = remember(people) { people.mapValues { it.value.displayName } }
+    val drafts by c.messages.drafts().collectAsStateWithLifecycle(initialValue = emptyMap())
     val list = chats
     if (list != null && list.isEmpty()) {
         Column(modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
@@ -67,15 +68,16 @@ fun ChatList(modifier: Modifier = Modifier, onOpenChat: (String) -> Unit) {
     } else {
         LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 88.dp)) {   // room for the round button
             items(list.orEmpty(), key = { it.peerUserId }) { chat ->
-                ChatRow(chat, c.selfId.orEmpty(), names) { onOpenChat(chat.peerUserId) }
+                ChatRow(chat, c.selfId.orEmpty(), names, drafts[chat.peerUserId]) { onOpenChat(chat.peerUserId) }
                 HorizontalDivider(Modifier.padding(start = 76.dp), color = MaterialTheme.colorScheme.outlineVariant)
             }
         }
     }
 }
 
+/** One chat in the list. [draft]: what was written there and not sent — shown in place of the last message, as a reminder. */
 @Composable
-private fun ChatRow(chat: ChatSummary, selfId: String, names: Map<String, String>, onClick: () -> Unit) {
+internal fun ChatRow(chat: ChatSummary, selfId: String, names: Map<String, String>, draft: String? = null, onClick: () -> Unit) {
     val colors = FamilyChatTheme.chatColors
     val last = chat.lastMessage
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -89,14 +91,17 @@ private fun ChatRow(chat: ChatSummary, selfId: String, names: Map<String, String
                     color = if (chat.unreadCount > 0) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (last != null && last.outgoing && last.kind == MsgKind.TEXT && !last.deleted) {
+                if (draft != null) {
+                    Text(stringResource(R.string.draft_label), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.tertiary)
+                    Spacer(Modifier.width(4.dp))
+                } else if (last != null && last.outgoing && last.kind == MsgKind.TEXT && !last.deleted) {
                     StatusTick(last.status, onBubble = false, Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
                 }
                 val context = LocalContext.current
                 val you = stringResource(R.string.you)
                 val unknown = stringResource(R.string.unknown_name)
-                val preview = when (last?.kind) {
+                val preview = if (draft != null) draft.replace('\n', ' ') else when (last?.kind) {
                     MsgKind.UNDECRYPTABLE -> stringResource(R.string.preview_undecryptable)
                     MsgKind.UNSUPPORTED -> stringResource(R.string.preview_unsupported)
                     MsgKind.CALL -> callPreview(context, last)

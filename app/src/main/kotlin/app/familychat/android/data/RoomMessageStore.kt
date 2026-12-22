@@ -1,5 +1,10 @@
 package app.familychat.android.data
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.withContext
+import app.familychat.core.text.matches
 import app.familychat.core.msg.ChatMessage
 import app.familychat.core.msg.Delivery
 import app.familychat.core.msg.ReadMark
@@ -43,7 +48,7 @@ data class ChatSummary(
  * "Oldest first" and the order of [messages] are the order of insertion on this phone
  * (`localOrder`), not the senders' clocks.
  */
-class RoomMessageStore(db: AppDb) : MessageStore {
+class RoomMessageStore(db: AppDb, private val clock: () -> Long = System::currentTimeMillis) : MessageStore {
     private val dao = db.messageDao()
 
     override suspend fun insert(m: ChatMessage): Boolean = dao.insertIfAbsent(m.toEntity())
@@ -60,7 +65,7 @@ class RoomMessageStore(db: AppDb) : MessageStore {
 
     override suspend fun update(peerUserId: String, outgoing: Boolean, id: String, change: (ChatMessage) -> ChatMessage): Boolean =
         dao.change(peerUserId, outgoing, id) { row ->
-            change(row.toChatMessage()).copy(id = id, peerUserId = peerUserId, outgoing = outgoing).toEntity().copy(localOrder = row.localOrder)
+            change(row.toChatMessage()).copy(id = id, peerUserId = peerUserId, outgoing = outgoing).toEntity().copy(localOrder = row.localOrder, deliveredAt = row.deliveredAt, readAt = row.readAt)   // what the model does not carry stays
         }
 
     override suspend fun delete(peerUserId: String, outgoing: Boolean, id: String): Boolean = dao.deleteMessage(peerUserId, outgoing, id)
@@ -77,7 +82,7 @@ class RoomMessageStore(db: AppDb) : MessageStore {
     suspend fun localFiles(peerUserId: String): List<String> = dao.localFiles(peerUserId)
 
     override suspend fun setOutgoingStatus(id: String, status: MsgStatus): Boolean =
-        dao.updateOutgoingStatus(id, status.name) { current -> outgoingStatusMayReplace(status, MsgStatus.valueOf(current)) }
+        dao.updateOutgoingStatus(id, status.name, clock()) { current -> outgoingStatusMayReplace(status, MsgStatus.valueOf(current)) }
 
     override suspend fun pendingOutgoing(): List<ChatMessage> = dao.pendingOutgoing().map { it.toChatMessage() }
 
@@ -90,7 +95,7 @@ class RoomMessageStore(db: AppDb) : MessageStore {
         dao.insertDeliveries(userIds.map { DeliveryEntity(messageId, it, MsgStatus.PENDING.name) })
     override suspend fun deliveries(messageId: String): List<Delivery> = dao.deliveries(messageId).map { Delivery(it.messageId, it.userId, MsgStatus.valueOf(it.status)) }
     override suspend fun setDelivery(messageId: String, userId: String, status: MsgStatus): Boolean =
-        dao.updateDelivery(messageId, userId, status.name) { current -> outgoingStatusMayReplace(status, MsgStatus.valueOf(current)) }
+        dao.updateDelivery(messageId, userId, status.name, clock()) { current -> outgoingStatusMayReplace(status, MsgStatus.valueOf(current)) }
     override suspend fun sentUnconfirmedTo(userId: String, limit: Int): List<ChatMessage> =
         dao.sentUnconfirmedToNewestFirst(userId, limit).asReversed().map { it.toChatMessage() }
     override suspend fun dropOpenDeliveries(peerUserId: String, userId: String, except: String?): List<String> = dao.dropOpenDeliveries(peerUserId, userId, except)
@@ -138,11 +143,53 @@ class RoomMessageStore(db: AppDb) : MessageStore {
     fun messages(peerUserId: String): Flow<List<ChatMessage>> =
         dao.messagesFlow(peerUserId).map { list -> list.map { it.toChatMessage() } }
 
+    // ---- what is written but not sent yet
+
+    /** Every chat's unsent words, by chat. */
+    fun drafts(): Flow<Map<String, String>> = dao.draftsFlow().map { list -> list.associate { it.peerUserId to it.text } }
+    suspend fun draft(peerUserId: String): String = dao.draft(peerUserId).orEmpty()
+    /** Keeps [text] as the chat's unsent words; nothing but blanks means there are none. */
+    suspend fun setDraft(peerUserId: String, text: String) {
+        if (text.isBlank()) dao.deleteDraft(peerUserId) else dao.putDraft(DraftEntity(peerUserId, text.take(MAX_DRAFT_CHARS), clock()))
+    }
+
+    // ---- search
+
+    /**
+     * The newest [limit] messages of all chats whose words contain [query]. Compared here, not in the database: its
+     * own comparison knows upper and lower case only for a–z, and this family writes ä, ç and ã. With [chatId], of that chat alone.
+     */
+    suspend fun search(query: String, limit: Int = 200, chatId: String? = null): List<ChatMessage> = withContext(Dispatchers.Default) {
+        val hits = ArrayList<ChatMessage>()
+        var before = Long.MAX_VALUE
+        while (query.isNotBlank() && hits.size < limit) {
+            val page = dao.textPage(before, SEARCH_PAGE)
+            for (row in page) if (hits.size < limit && (chatId == null || row.peerUserId == chatId) && matches(row.body, query)) hits += row.toChatMessage()
+            if (page.size < SEARCH_PAGE) break
+            before = page.last().localOrder
+        }
+        hits
+    }
+
+    // ---- message info
+
+    /** How far one's own message got, and when this phone learned of it; null if there is no such message. */
+    suspend fun info(messageId: String): MessageInfo? = dao.outgoing(messageId)?.let { info(it, dao.deliveries(messageId)) }
+
+    /** [info], again whenever a receipt comes in — for one member of a group too, which leaves the message itself as it was. */
+    fun infoFlow(messageId: String): Flow<MessageInfo?> =
+        combine(dao.outgoingFlow(messageId), dao.deliveriesFlow(messageId)) { m, deliveries -> m?.let { info(it, deliveries) } }.distinctUntilChanged()
+
+    private fun info(m: MessageEntity, deliveries: List<DeliveryEntity>) =
+        MessageInfo(m.deliveredAt, m.readAt, deliveries.map { MemberReceipt(it.userId, MsgStatus.valueOf(it.status), it.deliveredAt, it.readAt) })
+
     /** Deletes the chat's messages from this phone (queued receipts for the peer are still sent). */
     suspend fun deleteChat(peerUserId: String) = dao.deleteChat(peerUserId)
 
     companion object {
         const val UNKNOWN_NAME = "Unknown"
+        const val MAX_DRAFT_CHARS = 16_000
+        private const val SEARCH_PAGE = 1000
         private val IDS = ListSerializer(String.serializer())
     }
 }
@@ -178,3 +225,7 @@ internal fun MessageEntity.toChatMessage() =
         replyTo = replyTo?.let { runCatching { WireJson.decodeFromString(Quote.serializer(), it) }.getOrNull() }, forwarded = forwarded,
         editedAt = editedAt, deleted = deleted, starred = starred,
         reactions = reactions?.let { runCatching { WireJson.decodeFromString(REACTIONS, it) }.getOrNull() } ?: emptyMap())
+
+/** When one's own message was delivered and read. In a group: [members], one entry for everyone it went to. */
+data class MessageInfo(val deliveredAt: Long?, val readAt: Long?, val members: List<MemberReceipt>)
+data class MemberReceipt(val userId: String, val status: MsgStatus, val deliveredAt: Long?, val readAt: Long?)

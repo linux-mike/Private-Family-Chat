@@ -1,5 +1,6 @@
 package app.familychat.android.ui.settings
 
+import app.familychat.android.ui.theme.Wallpaper
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -83,7 +84,7 @@ fun ThemeDialog(choice: ThemeChoice, onPick: (ThemeChoice) -> Unit, onDismiss: (
 }
 
 @Composable
-fun SettingsScreen(onBack: () -> Unit) {
+fun SettingsScreen(onBack: () -> Unit, onWallpaper: () -> Unit = {}) {
     val context = LocalContext.current
     var battery by remember { mutableStateOf(batteryExempt(context)) }
     LifecycleResumeEffect(Unit) { battery = batteryExempt(context); onPauseOrDispose { } }
@@ -94,6 +95,17 @@ fun SettingsScreen(onBack: () -> Unit) {
             var askTheme by remember { mutableStateOf(false) }
             Entry(stringResource(R.string.settings_theme), stringResource(themeName(look))) { askTheme = true }
             if (askTheme) ThemeDialog(look, onPick = theme::set, onDismiss = { askTheme = false })
+            val chatLook = container().chatLook
+            val fontSize by chatLook.fontSize.collectAsStateWithLifecycle()
+            val wallpaper by chatLook.wallpaper.collectAsStateWithLifecycle()
+            var askFont by remember { mutableStateOf(false) }
+            Entry(stringResource(R.string.settings_wallpaper), stringResource(when (wallpaper as Wallpaper) {
+                Wallpaper.Default -> R.string.wallpaper_default
+                is Wallpaper.Plain -> R.string.wallpaper_colour
+                is Wallpaper.Photo -> R.string.wallpaper_photo
+            }), onClick = onWallpaper)
+            Entry(stringResource(R.string.settings_font_size), stringResource(fontSizeName(fontSize))) { askFont = true }
+            if (askFont) FontSizeDialog(fontSize, onPick = chatLook::setFontSize, onDismiss = { askFont = false })
             Entry(stringResource(R.string.settings_notifications)) {
                 context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
             }
