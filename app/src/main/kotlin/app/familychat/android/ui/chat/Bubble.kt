@@ -197,6 +197,7 @@ internal fun Bubble(
     // touches for themselves, so a long press on an address still picks the message.
     val touched = remember { arrayOfNulls<String>(1) }
     val opener = LocalUriHandler.current
+    val ownLink = LocalOwnLinks.current
     val failed = m.outgoing && m.status == MsgStatus.FAILED && !m.deleted
     val att = m.attachment
     val picture = att != null && (att.kind == AttachmentKind.IMAGE || att.kind == AttachmentKind.VIDEO)
@@ -222,13 +223,16 @@ internal fun Bubble(
                     .shadow(1.dp, shape).clip(shape).background(bg)
                     .combinedClickable(onClick = {
                         val url = touched[0].also { touched[0] = null }
-                        if (url != null && linksOpen) { try { opener.openUri(url) } catch (e: Exception) { /* nothing on this phone opens it */ } } else onTap()
+                        if (url != null && linksOpen) { if (!ownLink(url)) try { opener.openUri(url) } catch (e: Exception) { /* nothing on this phone opens it */ } } else onTap()
                     }, onLongClick = { touched[0] = null; onLongPress() })
                     .padding(horizontal = side, vertical = if (picture) 4.dp else 6.dp),
             ) {
                 val inset = if (picture) Modifier.padding(horizontal = 6.dp) else Modifier
                 if (sender != null) Text(sender.name, color = senderColor(sender.userId), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = inset.padding(bottom = 2.dp))
+                val passedOn = m.sharedBy
+                if (passedOn != null && !m.deleted) Text(stringResource(R.string.shared_by, nameOf(passedOn)), inset.padding(bottom = 2.dp),
+                    color = quiet, style = MaterialTheme.typography.labelSmall, fontStyle = FontStyle.Italic)
                 if (m.forwarded && !m.deleted) Row(inset.padding(bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.AutoMirrored.Filled.Forward, null, Modifier.size(14.dp), tint = quiet)
                     Spacer(Modifier.width(4.dp))
@@ -241,7 +245,7 @@ internal fun Bubble(
                 if (att != null && !m.deleted) AttachmentBody(m, fg, Modifier.padding(bottom = if (m.body.isEmpty()) 0.dp else 4.dp))
                 val link = remember(m.body, m.preview, m.deleted) { m.shownPreview() }
                 if (link != null) LinkCard(link, m.outgoing && !failed, Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 4.dp),
-                    onClick = { if (linksOpen) { try { opener.openUri(link.url) } catch (e: Exception) { /* nothing on this phone opens it */ } } else onTap() },
+                    onClick = { if (linksOpen) { if (!ownLink(link.url)) try { opener.openUri(link.url) } catch (e: Exception) { /* nothing on this phone opens it */ } } else onTap() },
                     onLongClick = onLongPress)
 
                 // A poll, an event or a contact card is drawn as what it is. Its words say the same for other apps.

@@ -165,6 +165,7 @@ private suspend fun run(stateFile: File, echo: Boolean) {
                     val all = groups.groups().map { it.saved() }
                     synchronized(lock) { st = st.copy(groups = all) }
                 }
+                is EngineEvent.JoinRefused -> Unit   // it never follows a group's link
                 EngineEvent.MembersChanged -> println("  (member list changed)")
                 EngineEvent.Unauthorized -> { println("removed from this server — stopping"); exitProcess(3) }
             }

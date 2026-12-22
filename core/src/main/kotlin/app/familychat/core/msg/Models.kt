@@ -133,6 +133,8 @@ data class ChatMessage(
     val mentions: List<String> = emptyList(),
     /** With [deleted]: the group admin who took it back. Null: its writer did. */
     val deletedBy: String? = null,
+    /** Set on a message from before this person came to the group: who passed it on to them. Its writer is [senderUserId]. */
+    val sharedBy: String? = null,
 )
 
 /** Whether this message calls [userId] by name (or everybody). */
@@ -271,6 +273,8 @@ sealed interface EngineEvent {
     data class TypingChanged(val peerUserId: String, val typing: Boolean) : EngineEvent
     /** A group was created, changed, or this phone learned of it. */
     data class GroupChanged(val groupId: String) : EngineEvent
+    /** This person asked to join [groupId] with a link that does not (or no longer) open it. */
+    data class JoinRefused(val groupId: String) : EngineEvent
     data object MembersChanged : EngineEvent
     data object Unauthorized : EngineEvent
 }

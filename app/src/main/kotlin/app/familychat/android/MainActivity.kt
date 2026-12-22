@@ -1,5 +1,8 @@
 package app.familychat.android
 
+import androidx.compose.runtime.remember
+import app.familychat.android.ui.groups.JoinGroupDialog
+import app.familychat.android.ui.groups.GroupLinkScreen
 import app.familychat.android.ui.onboarding.NewerDataScreen
 import android.graphics.Color as AndroidColor
 import androidx.activity.SystemBarStyle
@@ -120,9 +123,13 @@ class MainActivity : ComponentActivity() {
         intent ?: return
         intent.getStringExtra(Notifier.EXTRA_PEER)?.let { chatToOpen = it }
         val data = intent.data ?: return
-        val code = when (data.scheme) {
-            "familychat" -> data.pathSegments.firstOrNull()
-            "https" -> data.pathSegments.getOrNull(1)
+        // A group's invitation: the app asks whether to join once someone is signed in.
+        if ((application as FamilyChatApp).container.offerGroupInvite(data.toString())) return
+        // An invitation to the server itself: familychat://invite/CODE or https://<server>/i/CODE — and nothing else
+        // (a group's link that cannot be read is not a code).
+        val code = when {
+            data.scheme == "familychat" && data.host == "invite" -> data.pathSegments.firstOrNull()
+            data.scheme == "https" && data.pathSegments.firstOrNull() == "i" -> data.pathSegments.getOrNull(1)
             else -> null
         }
         if (!code.isNullOrBlank() && code.length <= 20 && code.all { it.isLetterOrDigit() || it == '-' }) inviteCode = code.uppercase()
@@ -141,6 +148,19 @@ private fun MainNav(account: AccountEntity, chatToOpen: String?, onChatOpened: (
     // The message id came from the other phone: encoded, so that nothing in it can be read as part of the route.
     fun view(peer: String, m: ChatMessage) = nav.navigate("view/${Uri.encode(peer)}/${if (m.outgoing) "out" else "in"}/${Uri.encode(m.id)}") { launchSingleTop = true }
     fun media(chatId: String) = nav.navigate("media/${Uri.encode(chatId)}")
+    // Someone followed a group's link, from outside the app or in a chat: nothing is sent before they say yes.
+    val asked by appContainer.groupInvite.collectAsStateWithLifecycle()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(Unit) { appContainer.joinNotices.collect { android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_LONG).show() } }
+    // Whoever is in the group already is taken to its chat instead.
+    var joinable by remember { mutableStateOf<app.familychat.core.msg.GroupInvite?>(null) }
+    LaunchedEffect(asked) {
+        val invite = asked
+        joinable = if (invite != null && appContainer.groups.group(invite.groupId)?.has(account.userId) == true) {
+            appContainer.dropGroupInvite(); openChat(app.familychat.protocol.groupChatId(invite.groupId)); null
+        } else invite
+    }
+    joinable?.let { invite -> JoinGroupDialog(invite, onJoin = { appContainer.askToJoin(invite) }, onDismiss = { appContainer.dropGroupInvite() }) }
     val back: () -> Unit = { nav.popBackStack() }
     NavHost(nav, startDestination = "chats") {
         composable("chats") {
@@ -159,10 +179,11 @@ private fun MainNav(account: AccountEntity, chatToOpen: String?, onChatOpened: (
         composable("newgroup") { NewGroupScreen(onBack = back, onCreated = ::openChat) }
         composable("group/{id}") { entry ->
             val id = entry.arguments?.getString("id").orEmpty()
-            GroupInfoScreen(id, onBack = back, onMedia = { media(groupChatId(id)) }, onAddMembers = { nav.navigate("group/$id/add") },
+            GroupInfoScreen(id, onBack = back, onMedia = { media(groupChatId(id)) }, onAddMembers = { nav.navigate("group/$id/add") }, onLink = { nav.navigate("group/$id/link") },
                 onMessage = ::openChat, onViewMember = { nav.navigate("contact/$it") }, onDeleted = { nav.popBackStack("chats", inclusive = false) })
         }
         composable("group/{id}/add") { entry -> AddMembersScreen(entry.arguments?.getString("id").orEmpty(), onBack = back) }
+        composable("group/{id}/link") { entry -> GroupLinkScreen(entry.arguments?.getString("id").orEmpty(), onBack = back) }
         composable("contact/{id}") { entry ->
             val id = entry.arguments?.getString("id").orEmpty()
             ContactScreen(id, account.isAdmin, onBack = back, onMessage = { openChat(id) }, onMedia = { media(id) }, onGroup = { openChat(it) })

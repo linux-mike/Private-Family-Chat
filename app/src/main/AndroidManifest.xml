@@ -64,6 +64,19 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" android:host="${serverHost}" android:pathPrefix="/i/" />
             </intent-filter>
+            <!-- A group's invitation link: from the server's page (familychat://group/...) or the web address itself. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="familychat" android:host="group" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="${serverHost}" android:pathPrefix="/g/" />
+            </intent-filter>
         </activity>
 
         <service

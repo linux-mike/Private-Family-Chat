@@ -2,6 +2,11 @@
 
 package app.familychat.android.ui.groups
 
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.material3.Checkbox
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -77,7 +82,7 @@ import kotlinx.coroutines.withContext
 
 /** The group's page: picture, name, description, who is in it, and what this person may do about that. */
 @Composable
-fun GroupInfoScreen(groupId: String, onBack: () -> Unit, onMedia: () -> Unit, onAddMembers: () -> Unit, onMessage: (userId: String) -> Unit,
+fun GroupInfoScreen(groupId: String, onBack: () -> Unit, onMedia: () -> Unit, onAddMembers: () -> Unit, onLink: () -> Unit, onMessage: (userId: String) -> Unit,
                     onViewMember: (userId: String) -> Unit, onDeleted: () -> Unit) {
     val c = container()
     val context = LocalContext.current
@@ -85,6 +90,8 @@ fun GroupInfoScreen(groupId: String, onBack: () -> Unit, onMedia: () -> Unit, on
     val flow = remember(groupId) { c.groups.groupFlow(groupId) }
     val group by flow.collectAsStateWithLifecycle(initialValue = null)
     val people by c.contacts.byId().collectAsStateWithLifecycle(initialValue = emptyMap())
+    val waitingFlow = remember(groupId) { c.groups.requestsFlow(groupId) }
+    val waiting by waitingFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val selfId = c.selfId.orEmpty()
     val g = group
     val member = g?.has(selfId) == true
@@ -157,7 +164,12 @@ fun GroupInfoScreen(groupId: String, onBack: () -> Unit, onMedia: () -> Unit, on
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 ActionRow(Icons.Filled.PhotoLibrary, stringResource(R.string.view_media), onClick = onMedia)
                 if (admin) ActionRow(Icons.Filled.Settings, stringResource(R.string.group_permissions)) { permissions = true }
+                if (admin) ActionRow(Icons.Filled.Link, stringResource(R.string.group_invite_link), onClick = onLink)
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                // Who came with the link and waits for a yes: an admin's to decide.
+                if (admin) JoinRequests(waiting.filterNot { g.has(it.userId) }, nameOf = ::nameOf,
+                    avatar = { id -> Avatar(id, nameOf(id), people[id]?.avatarVersion ?: 0, size = 40.dp) },
+                    onAdmit = { id -> change { c.admitToGroup(groupId, id) } }, onTurnAway = { id -> change { c.turnAwayFromGroup(groupId, id) } })
                 Text(stringResource(R.string.group_members_count, g.members.size), Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp),
                     style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (g.mayAdd(selfId) && g.members.size < MAX_GROUP_MEMBERS) ActionRow(Icons.Filled.PersonAdd, stringResource(R.string.group_add_members), onClick = onAddMembers)
@@ -265,6 +277,7 @@ fun AddMembersScreen(groupId: String, onBack: () -> Unit) {
     val group by flow.collectAsStateWithLifecycle(initialValue = null)
     val contacts by c.contacts.contacts().collectAsStateWithLifecycle(initialValue = null)
     var picked by rememberSaveable { mutableStateOf(listOf<String>()) }
+    var history by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) { c.refreshMembers() }
     val g: Group? = group
     val candidates = contacts?.filter { g != null && !g.has(it.userId) }
@@ -273,7 +286,7 @@ fun AddMembersScreen(groupId: String, onBack: () -> Unit) {
         BackTopBar(stringResource(R.string.group_add_members), onBack) {
             if (picked.isNotEmpty()) IconButton(onClick = {
                 scope.launch {
-                    val ok = try { c.addGroupMembers(groupId, picked) != null } catch (e: IllegalStateException) { false } catch (e: IllegalArgumentException) { false }
+                    val ok = try { c.addGroupMembers(groupId, picked, history) != null } catch (e: IllegalStateException) { false } catch (e: IllegalArgumentException) { false }
                     if (ok) onBack() else Toast.makeText(context, R.string.group_failed, Toast.LENGTH_LONG).show()
                 }
             }) { Icon(Icons.Filled.Check, stringResource(R.string.group_add)) }
@@ -283,6 +296,19 @@ fun AddMembersScreen(groupId: String, onBack: () -> Unit) {
             Text(stringResource(R.string.group_no_one_to_add), Modifier.fillMaxSize().padding(pad).padding(32.dp), textAlign = TextAlign.Center,
                 style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else LazyColumn(Modifier.fillMaxSize().padding(pad)) {
+            // As in WhatsApp: whoever adds someone may give them what was said lately.
+            item {
+                Row(Modifier.fillMaxWidth().toggleable(history, role = Role.Checkbox, onValueChange = { history = it }).testTag("share-history")
+                    .padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = history, onCheckedChange = null)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(stringResource(R.string.group_share_history), style = MaterialTheme.typography.bodyLarge)
+                        Text(stringResource(R.string.group_share_history_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            }
             items(candidates.orEmpty(), key = { it.userId }) { m ->
                 PickRow(m, m.userId in picked) {
                     picked = if (m.userId in picked) picked - m.userId else if (picked.size < room) picked + m.userId else picked

@@ -2,6 +2,7 @@
 
 package app.familychat.android.ui.chat
 
+import androidx.compose.ui.res.pluralStringResource
 import app.familychat.android.ui.common.NowPlayingBar
 import app.familychat.core.msg.heard
 import app.familychat.android.ui.map.LocationPickerDialog
@@ -207,7 +208,7 @@ fun ChatScreen(peerUserId: String, onBack: () -> Unit, onContact: () -> Unit, on
     val heard = remember(selfId, members) { { m: ChatMessage -> m.heard(selfId, members) } }
     val own by c.selfMember.collectAsStateWithLifecycle()
     CompositionLocalProvider(LocalChatFontScale provides size.scale, LocalTransferProgress provides transferProgress, LocalHeard provides heard,
-        LocalOwnName provides own?.displayName.orEmpty()) { ChatContent(peerUserId, onBack, onContact, onMedia, onView, onOpenChat, onInfo, onSearch) }
+        LocalOwnName provides own?.displayName.orEmpty(), LocalOwnLinks provides c::offerGroupInvite) { ChatContent(peerUserId, onBack, onContact, onMedia, onView, onOpenChat, onInfo, onSearch) }
 }
 
 @Composable
@@ -243,6 +244,9 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
     // In a group where only admins write, everybody else still reacts, votes and pins: only words are the admins'.
     val canWrite = canSend && group?.maySend(selfId) != false
     val groupAdmin = group?.isAdmin(selfId) == true
+    val askingFlow = remember(peerUserId) { groupIdOf(peerUserId)?.let { c.groups.requestsFlow(it) } ?: kotlinx.coroutines.flow.flowOf(emptyList()) }
+    val askingAll by askingFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val asking = askingAll.filterNot { group?.has(it.userId) == true }
     val everyone = stringResource(R.string.mention_all)
     val mentionable = remember(group, people, everyone) {
         group?.let { g -> app.familychat.core.text.mentionable(g, selfId, everyone) { people[it]?.displayName } }.orEmpty()
@@ -517,6 +521,10 @@ private fun ChatContent(peerUserId: String, onBack: () -> Unit, onContact: () ->
         },
     ) { pad ->
         Column(Modifier.fillMaxSize().padding(pad).imePadding()) {
+            // People who came with the group's link and wait for a yes: an admin sees it here, and decides on the group's page.
+            if (groupAdmin && asking.isNotEmpty()) Text(pluralStringResource(R.plurals.join_requests_banner, asking.size, asking.size),
+                Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.secondaryContainer).clickable(onClick = onContact).padding(horizontal = 16.dp, vertical = 10.dp),
+                color = MaterialTheme.colorScheme.onSecondaryContainer, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
             NowPlayingBar(hideFor = peerUserId, onOpen = onOpenChat)
             if (isGroup && inGroup) GroupCallBanner(callBar, video = running?.video == true, people = ((running?.members ?: emptySet()) - selfId).map { people[it]?.displayName ?: unknown },
                 onJoin = { groupCall(running?.video == true) }, onOpen = { CallActivity.show(context) })

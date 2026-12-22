@@ -216,6 +216,10 @@ abstract class MessageDao {
     @Query("SELECT * FROM messages WHERE outgoing = 1 AND kind IN ('TEXT', 'GROUP_NOTE', 'CHANGE') AND status = 'PENDING' ORDER BY localOrder")
     abstract suspend fun pendingOutgoing(): List<MessageEntity>
 
+    /** The newest [limit] messages of a chat that are there to read, newest first. */
+    @Query("SELECT * FROM messages WHERE peerUserId = :peerUserId AND kind = 'TEXT' AND deleted = 0 AND sentAt >= :since ORDER BY localOrder DESC LIMIT :limit")
+    abstract suspend fun lastWrittenNewestFirst(peerUserId: String, since: Long, limit: Int): List<MessageEntity>
+
     /** The newest [limit] matching messages, newest first. */
     @Query(
         "SELECT * FROM messages WHERE peerUserId = :peerUserId AND outgoing = 1 AND kind IN ('TEXT', 'CHANGE') AND status = 'SENT' " +
@@ -467,6 +471,18 @@ class ReadMarkRow(val id: String, val senderUserId: String)
 
 @Dao
 abstract class GroupDao {
+    @Query("SELECT * FROM join_requests WHERE groupId = :groupId ORDER BY at, userId")
+    abstract suspend fun requests(groupId: String): List<JoinRequestEntity>
+
+    @Query("SELECT * FROM join_requests WHERE groupId = :groupId ORDER BY at, userId")
+    abstract fun requestsFlow(groupId: String): Flow<List<JoinRequestEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    abstract suspend fun addRequest(request: JoinRequestEntity)
+
+    @Query("DELETE FROM join_requests WHERE groupId = :groupId AND userId = :userId")
+    abstract suspend fun dropRequest(groupId: String, userId: String)
+
     @Query("SELECT * FROM chat_groups WHERE id = :id")
     abstract suspend fun group(id: String): GroupEntity?
 

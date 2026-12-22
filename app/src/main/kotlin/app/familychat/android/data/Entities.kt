@@ -132,6 +132,8 @@ data class MessageEntity(
     val mentions: String? = null,
     /** Schema version 14. The group admin who took the message back; null: its writer, or it is not deleted. */
     val deletedBy: String? = null,
+    /** A message from before this person came to the group: who passed it on. */
+    val sharedBy: String? = null,
 )
 
 /** A group as this phone knows it (mirrors core's `Group`; its members are in [GroupMemberEntity]). */
@@ -221,3 +223,7 @@ class SenderKeyEntity(
     val distributionId: String,
     @ColumnInfo(typeAffinity = ColumnInfo.BLOB) val record: ByteArray,
 )
+
+/** Someone with a group's invitation link who waits for an admin's yes. Kept on an admin's phone. */
+@Entity(tableName = "join_requests", primaryKeys = ["groupId", "userId"])
+data class JoinRequestEntity(val groupId: String, val userId: String, val at: Long)

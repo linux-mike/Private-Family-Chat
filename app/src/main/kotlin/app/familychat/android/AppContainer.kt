@@ -1,5 +1,7 @@
 package app.familychat.android
 
+import app.familychat.core.msg.ownGroupLink
+import app.familychat.core.msg.GroupInvite
 import app.familychat.core.text.mentionedIn
 import app.familychat.core.text.mentionable
 import app.familychat.core.msg.mentions
@@ -351,7 +353,9 @@ class AppContainer(private val app: Application) {
             EngineEvent.Unauthorized -> scope.launch { onRemoved() }   // its own coroutine: onRemoved cancels the one we are in
             is EngineEvent.StatusChanged -> Unit
             is EngineEvent.AttachmentChanged -> Unit   // the screens observe the database
-            is EngineEvent.GroupChanged -> Unit
+            // Someone who asks to be let in may be a member of the server this phone has not heard of yet.
+            is EngineEvent.GroupChanged -> if (groups.requests(e.groupId).any { contacts.get(it.userId) == null }) refreshMembers()
+            is EngineEvent.JoinRefused -> joinNotices.tryEmit(R.string.join_refused)
             is EngineEvent.MessageChanged -> {
                 // A message that is gone takes its file with it; a notification that quoted it is brought up to date.
                 e.droppedFile?.let { files.delete(listOf(it)) }
@@ -556,7 +560,39 @@ class AppContainer(private val app: Application) {
     suspend fun renameGroup(groupId: String, name: String) = runtime?.engine?.renameGroup(groupId, name)
     suspend fun describeGroup(groupId: String, description: String) = runtime?.engine?.describeGroup(groupId, description)
     suspend fun setGroupPhoto(groupId: String, photo: String?) = runtime?.engine?.setGroupPhoto(groupId, photo)
-    suspend fun addGroupMembers(groupId: String, userIds: List<String>) = runtime?.engine?.addMembers(groupId, userIds)
+    /** [history]: the newcomers are also given what was written in the group lately. */
+    suspend fun addGroupMembers(groupId: String, userIds: List<String>, history: Boolean = false) = runtime?.engine?.addMembers(groupId, userIds, history)
+
+    /** Makes the group's invitation link, or a new one in place of the old. */
+    suspend fun newGroupLink(groupId: String) = runtime?.engine?.newGroupLink(groupId)
+
+    /** A group's invitation someone followed, waiting for this person's yes or no ([askToJoin], [dropGroupInvite]). */
+    val groupInvite = MutableStateFlow<GroupInvite?>(null)
+
+    /** Takes [link] if it is a group's invitation of this server (or the app's own form of one): the app then asks whether to join. */
+    fun offerGroupInvite(link: String): Boolean {
+        val invite = ownGroupLink(link, BuildConfig.SERVER_URL) ?: return false
+        groupInvite.value = invite
+        return true
+    }
+
+    fun dropGroupInvite() { groupInvite.value = null }
+
+    /** Asks the admins the invitation names to let this person in. What comes of it is said as a notice ([joinNotices]). */
+    fun askToJoin(invite: GroupInvite) {
+        groupInvite.value = null
+        scope.launch {
+            val asked = try { runtime?.engine?.askToJoin(invite) } catch (e: IllegalStateException) { null } catch (e: IllegalArgumentException) { null }
+            joinNotices.tryEmit(when (asked) { true -> R.string.join_asked; false -> R.string.join_already; null -> R.string.group_failed })
+        }
+    }
+
+    /** What to tell someone who asked to join a group, wherever in the app they are. */
+    val joinNotices = MutableSharedFlow<Int>(extraBufferCapacity = 4)
+
+    suspend fun admitToGroup(groupId: String, userId: String) = runtime?.engine?.admit(groupId, userId)
+
+    suspend fun turnAwayFromGroup(groupId: String, userId: String) = runtime?.engine?.turnAway(groupId, userId)
     suspend fun removeGroupMember(groupId: String, userId: String) = runtime?.engine?.removeMember(groupId, userId)
     suspend fun setGroupAdmin(groupId: String, userId: String, admin: Boolean) = runtime?.engine?.setAdmin(groupId, userId, admin)
     suspend fun leaveGroup(groupId: String) = runtime?.engine?.leaveGroup(groupId)

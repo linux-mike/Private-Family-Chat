@@ -31,6 +31,8 @@ interface MessageStore {
     suspend fun pendingOutgoing(): List<ChatMessage>
     /** Outgoing messages to this peer (texts, changes to messages) that are SENT but not yet confirmed delivered, oldest first. */
     suspend fun sentUnconfirmed(peerUserId: String, limit: Int = 50): List<ChatMessage>
+    /** The last [limit] messages of a chat that are there to read (written ones, not taken back), sent after [since]; the oldest first. */
+    suspend fun lastWritten(peerUserId: String, since: Long, limit: Int): List<ChatMessage>
     /** Marks every unread incoming TEXT message of the chat as read and returns them with their senders. */
     suspend fun markIncomingRead(peerUserId: String): List<ReadMark>
 
@@ -61,6 +63,9 @@ class InMemoryMessageStore : MessageStore {
     private val deliveries = ArrayList<Delivery>()
 
     /** The chat as a screen shows it. */
+    override suspend fun lastWritten(peerUserId: String, since: Long, limit: Int): List<ChatMessage> = lock.withLock {
+        messages.filter { it.peerUserId == peerUserId && it.kind == MsgKind.TEXT && !it.deleted && it.sentAt >= since }.takeLast(limit)
+    }
     suspend fun chat(peerUserId: String): List<ChatMessage> = lock.withLock { messages.filter { it.peerUserId == peerUserId && it.kind != MsgKind.CHANGE } }
     /** Every row kept for a chat, also what is never shown. */
     suspend fun everything(peerUserId: String): List<ChatMessage> = lock.withLock { messages.filter { it.peerUserId == peerUserId } }
@@ -160,6 +165,11 @@ interface GroupStore {
     suspend fun group(id: String): Group?
     suspend fun groups(): List<Group>
     suspend fun save(group: Group)
+    /** Who waits to be let into [groupId], the one who asked first at the top. Kept on an admin's phone only. */
+    suspend fun requests(groupId: String): List<JoinRequest> = emptyList()
+    /** Remembers that someone asks to be let in; asking again changes nothing. */
+    suspend fun addRequest(request: JoinRequest) {}
+    suspend fun dropRequest(groupId: String, userId: String) {}
 }
 
 class InMemoryGroupStore : GroupStore {
@@ -167,4 +177,8 @@ class InMemoryGroupStore : GroupStore {
     override suspend fun group(id: String): Group? = all[id]
     override suspend fun groups(): List<Group> = all.values.sortedBy { it.createdAt }
     override suspend fun save(group: Group) { all[group.id] = group }
+    private val waiting = java.util.concurrent.CopyOnWriteArrayList<JoinRequest>()
+    override suspend fun requests(groupId: String): List<JoinRequest> = waiting.filter { it.groupId == groupId }.sortedBy { it.at }
+    override suspend fun addRequest(request: JoinRequest) { if (waiting.none { it.groupId == request.groupId && it.userId == request.userId }) waiting += request }
+    override suspend fun dropRequest(groupId: String, userId: String) { waiting.removeIf { it.groupId == groupId && it.userId == userId } }
 }

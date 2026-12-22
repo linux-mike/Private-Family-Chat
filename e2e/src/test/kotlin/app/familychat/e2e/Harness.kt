@@ -105,6 +105,7 @@ class RecordingStore(private val inner: InMemoryMessageStore = InMemoryMessageSt
     override suspend fun incompleteDownloads() = inner.incompleteDownloads().also { note() }
     override suspend fun pendingOutgoing() = inner.pendingOutgoing().also { note() }
     override suspend fun sentUnconfirmed(peerUserId: String, limit: Int) = inner.sentUnconfirmed(peerUserId, limit).also { note() }
+    override suspend fun lastWritten(peerUserId: String, since: Long, limit: Int) = inner.lastWritten(peerUserId, since, limit).also { note() }
     override suspend fun markIncomingRead(peerUserId: String): List<app.familychat.core.msg.ReadMark> { note(); return inner.markIncomingRead(peerUserId) }
     override suspend fun addDeliveries(messageId: String, userIds: List<String>) { note(); inner.addDeliveries(messageId, userIds) }
     override suspend fun deliveries(messageId: String) = inner.deliveries(messageId).also { note() }

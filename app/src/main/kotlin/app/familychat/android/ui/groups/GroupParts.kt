@@ -85,6 +85,9 @@ fun groupNoteText(context: Context, note: ChatMessage, selfId: String, nameOf: (
     val others = u.subjects.filter { it != selfId }.joinToString(", ") { nameOf(it) }
     fun s(id: Int, vararg args: Any) = context.getString(id, *args)
     if (u.kind == Content.GroupUpdate.RULES) return if (byMe) s(R.string.note_rules_you) else s(R.string.note_rules, actor)
+    if (u.kind == Content.GroupUpdate.LINK) return if (byMe) s(R.string.note_link_you) else s(R.string.note_link, actor)
+    // Whose phone let them in does not matter: they came by themselves.
+    if (u.kind == Content.GroupUpdate.JOINED) return if (aboutMe && !byMe) s(R.string.note_joined_me) else s(R.string.note_joined, others)
     return when (u.action) {
         GroupAction.CREATED -> if (byMe) s(R.string.note_created_you, u.name) else s(R.string.note_created, actor, u.name)
         GroupAction.RENAMED -> if (byMe) s(R.string.note_renamed_you, u.name) else s(R.string.note_renamed, actor, u.name)

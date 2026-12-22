@@ -195,6 +195,25 @@ class HttpTest {
         assertFalse(evil.contains("<script>alert"))
     }
 
+    @Test fun `the page of a group's link holds nothing of the group and runs only its own few lines`() = withApp { h ->
+        val r = h.http.get("/g/")
+        assertEquals(HttpStatusCode.OK, r.status)
+        val page = r.bodyAsText()
+        assertTrue(page.contains("familychat://group/"), "it hands the link's secret part to the app")
+        // The one script on the page is named in the rule that allows it, by its fingerprint: nothing else may run.
+        val script = page.substringAfter("<script>").substringBefore("</script>")
+        val print = java.util.Base64.getEncoder().encodeToString(java.security.MessageDigest.getInstance("SHA-256").digest(script.toByteArray()))
+        val rule = r.headers["Content-Security-Policy"].orEmpty()
+        assertTrue(rule.contains("script-src 'sha256-$print'"), rule)
+        assertTrue(rule.startsWith("default-src 'none'"), rule)
+        assertFalse(script.contains("innerHTML"), "what the link says is shown as words, never as markup")
+        assertEquals("no-referrer", r.headers["Referrer-Policy"])
+        assertTrue(page.contains("[hidden]{display:none!important}"), "what the page hides stays hidden, button or not")
+        // Whatever is put behind the address, the server answers with the same page: it never reads it.
+        assertEquals(page, h.http.get("/g/%3Cscript%3Ealert(1)%3C%2Fscript%3E").bodyAsText())
+        assertEquals(page, h.http.get("/g").bodyAsText())
+    }
+
     @Test fun `eleventh registration attempt from one address is rate limited`() = withApp { h ->
         suspend fun attempt(ip: String) = h.http.post("/v1/register") {
             header("X-Real-IP", ip); contentType(ContentType.Application.Json); setBody(RegisterRequest("NOPE-NOPE-NOPE", "A", fakeKeys()))

@@ -25,6 +25,7 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         ScheduledEntity::class,
         ReceiptEntity::class,
         GroupEntity::class,
+        JoinRequestEntity::class,
         GroupMemberEntity::class,
         DeliveryEntity::class,
         DraftEntity::class,
@@ -54,7 +55,7 @@ abstract class AppDb : RoomDatabase() {
     companion object {
         const val DEFAULT_NAME = "familychat.db"
         /** The shape of the data this app version reads and writes. */
-        const val VERSION = 14
+        const val VERSION = 15
 
         /** Messages can carry a file. Only adds nullable columns, so every existing row stays as it is. */
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -176,6 +177,13 @@ abstract class AppDb : RoomDatabase() {
             }
         }
 
+        val MIGRATION_14_15 = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `messages` ADD COLUMN `sharedBy` TEXT")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `join_requests` (`groupId` TEXT NOT NULL, `userId` TEXT NOT NULL, `at` INTEGER NOT NULL, PRIMARY KEY(`groupId`, `userId`))")
+            }
+        }
+
         /**
          * Opens (creating if necessary) the encrypted database [name] in the app's database
          * directory. Keep one instance per process and file. The file itself is opened lazily on
@@ -190,7 +198,7 @@ abstract class AppDb : RoomDatabase() {
             val factory = SupportOpenHelperFactory(key.copyOf(), null, false)
             return Room.databaseBuilder(context.applicationContext, AppDb::class.java, name)
                 .openHelperFactory(factory)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15)
                 .build()
         }
 

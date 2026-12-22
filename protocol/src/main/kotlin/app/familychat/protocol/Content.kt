@@ -218,6 +218,9 @@ sealed interface Content {
                 CANCEL -> copy(value = "")
                 MOVED -> takeIf { value.isEmpty() || positionOf(value) != null }
                 PLAYED -> copy(value = "")
+                JOIN -> takeIf { groupId == null && GROUP.matches(messageId) && value.length in 16..64 }
+                JOIN_REFUSED -> takeIf { groupId == null && GROUP.matches(messageId) }?.copy(value = "")
+                HISTORY -> takeIf { groupId != null && value.length <= MAX_HISTORY_CHARS }
                 else -> null
             }
         }
@@ -260,6 +263,19 @@ sealed interface Content {
             const val MOVED = "moved"
             /** Since 0.9.5: the sender has listened to this voice message, or watched this video note. Goes to its writer only. */
             const val PLAYED = "played"
+            /**
+             * Since 0.10.1: the sender has a group's invitation link and asks to be let in. Goes to an admin of
+             * that group, between the two of them: [messageId] is the group, [value] the secret of the link.
+             */
+            const val JOIN = "gjoin"
+            /** The answer to a [JOIN] whose link does not (or no longer) open the group [messageId]. */
+            const val JOIN_REFUSED = "gjoinx"
+            /**
+             * Since 0.10.1: a message written in the group before the receiver came, passed on by whoever added
+             * them. [messageId] is that message's id, [value] says who wrote it and holds the message itself.
+             */
+            const val HISTORY = "ghist"
+            const val MAX_HISTORY_CHARS = 60_000
             fun moved(p: Position?): String = if (p == null) "" else listOfNotNull(p.lat, p.lon, p.accuracy).joinToString(",")
             fun vote(picked: Set<Int>): String = picked.sorted().joinToString(",")
             /** One emoji; some are many characters long (a family of four, a flag). */
@@ -346,6 +362,10 @@ sealed interface Content {
              * members' changes in a different order end up the same.
              */
             const val CONFIRMED = "confirmed"
+            /** Since 0.10.1: the group's invitation link was made, or made anew (the old one no longer opens it). */
+            const val LINK = "link"
+            /** Since 0.10.1: the people in [subjects] came in with the invitation link; an admin's phone let them in. */
+            const val JOINED = "joined"
         }
     }
 

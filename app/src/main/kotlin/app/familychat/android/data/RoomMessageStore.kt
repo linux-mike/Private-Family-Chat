@@ -89,6 +89,9 @@ class RoomMessageStore(db: AppDb, private val clock: () -> Long = System::curren
 
     override suspend fun pendingOutgoing(): List<ChatMessage> = dao.pendingOutgoing().map { it.toChatMessage() }
 
+    override suspend fun lastWritten(peerUserId: String, since: Long, limit: Int): List<ChatMessage> =
+        dao.lastWrittenNewestFirst(peerUserId, since, limit).asReversed().map { it.toChatMessage() }
+
     override suspend fun sentUnconfirmed(peerUserId: String, limit: Int): List<ChatMessage> =
         dao.sentUnconfirmedNewestFirst(peerUserId, limit).asReversed().map { it.toChatMessage() }
 
@@ -214,7 +217,7 @@ internal fun ChatMessage.toEntity(): MessageEntity =
         preview = preview?.let { WireJson.encodeToString(LinkPreview.serializer(), it) }, pinnedUntil = pinnedUntil, pinnedAt = pinnedAt,
         share = share?.let { WireJson.encodeToString(Share.serializer(), it) },
         answers = answers.takeIf { it.isNotEmpty() }?.let { WireJson.encodeToString(REACTIONS, it) },
-        mentions = mentions.takeIf { it.isNotEmpty() }?.let { WireJson.encodeToString(NAMES, it) }, deletedBy = deletedBy).with(attachment)
+        mentions = mentions.takeIf { it.isNotEmpty() }?.let { WireJson.encodeToString(NAMES, it) }, deletedBy = deletedBy, sharedBy = sharedBy).with(attachment)
 
 private val REACTIONS = MapSerializer(String.serializer(), String.serializer())
 private val NAMES = ListSerializer(String.serializer())
@@ -248,7 +251,7 @@ internal fun MessageEntity.toChatMessage() =
         pinnedUntil = pinnedUntil, pinnedAt = pinnedAt,
         share = share?.let { runCatching { WireJson.decodeFromString(Share.serializer(), it) }.getOrNull() },
         answers = answers?.let { runCatching { WireJson.decodeFromString(REACTIONS, it) }.getOrNull() } ?: emptyMap(),
-        mentions = mentions?.let { runCatching { WireJson.decodeFromString(NAMES, it) }.getOrNull() } ?: emptyList(), deletedBy = deletedBy)
+        mentions = mentions?.let { runCatching { WireJson.decodeFromString(NAMES, it) }.getOrNull() } ?: emptyList(), deletedBy = deletedBy, sharedBy = sharedBy)
 
 /** When one's own message was delivered and read. In a group: [members], one entry for everyone it went to. */
 data class MessageInfo(val deliveredAt: Long?, val readAt: Long?, val members: List<MemberReceipt>)

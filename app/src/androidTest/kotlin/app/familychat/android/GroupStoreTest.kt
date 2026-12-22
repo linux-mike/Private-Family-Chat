@@ -38,6 +38,19 @@ class GroupStoreTest {
         assertEquals(rules, groups.groupsFlow().first().single().settings)
     }
 
+    @Test fun whoWaitsToBeLetInIsKeptOncePerPersonInTheOrderTheyAsked() = runBlocking {
+        groups.save(family)
+        groups.addRequest(app.familychat.core.msg.JoinRequest("gid-1", "zoe", 2000))
+        groups.addRequest(app.familychat.core.msg.JoinRequest("gid-1", "yan", 1000))
+        groups.addRequest(app.familychat.core.msg.JoinRequest("gid-1", "zoe", 3000))   // asked again: still the one request
+        groups.addRequest(app.familychat.core.msg.JoinRequest("gid-2", "zoe", 500))
+        assertEquals(listOf("yan" to 1000L, "zoe" to 2000L), groups.requests("gid-1").map { it.userId to it.at })
+        assertEquals(listOf("yan", "zoe"), groups.requestsFlow("gid-1").first().map { it.userId })
+        groups.dropRequest("gid-1", "yan")
+        assertEquals(listOf("zoe"), groups.requests("gid-1").map { it.userId })
+        assertEquals(listOf("zoe"), groups.requests("gid-2").map { it.userId })
+    }
+
     @Test fun aGroupIsKeptWithItsMembersInOrder() = runBlocking {
         assertNull(groups.group("gid-1"))
         groups.save(family)

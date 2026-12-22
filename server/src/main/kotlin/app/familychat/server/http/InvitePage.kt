@@ -3,8 +3,36 @@ package app.familychat.server.http
 import app.familychat.protocol.AppRelease
 import app.familychat.server.repo.Invites
 
-/** The pages a person sees in a browser: the invitation, and where to get the app. Plain HTML, no scripts. */
+/**
+ * The pages a person sees in a browser: the invitation, and where to get the app. Plain HTML, no scripts — but for
+ * the page of a group's link, whose few lines ([GROUP_SCRIPT]) are allowed by their fingerprint and nothing else.
+ */
 object InvitePage {
+    /**
+     * A group's link carries everything after "#", which a browser keeps to itself: the server never sees which
+     * group it is. These lines hand that part to the app, and show the group's name — as words, never as markup.
+     */
+    const val GROUP_SCRIPT = """(function(){var c=location.hash.slice(1).replace(/[^A-Za-z0-9_-]/g,'');var b=document.getElementById('open');
+if(!c){document.getElementById('none').hidden=false;b.hidden=true;return}
+b.href='familychat://group/'+c;
+try{var s=atob(c.replace(/-/g,'+').replace(/_/g,'/'));var u=decodeURIComponent(Array.prototype.map.call(s,function(x){return'%'+('00'+x.charCodeAt(0).toString(16)).slice(-2)}).join(''));
+var n=JSON.parse(u).n;if(typeof n==='string'&&n){document.getElementById('name').textContent=n.slice(0,100)}}catch(e){}})();"""
+
+    /** The fingerprint of [GROUP_SCRIPT], as the browser's rule for the page names it. */
+    val GROUP_SCRIPT_HASH: String = java.util.Base64.getEncoder().encodeToString(java.security.MessageDigest.getInstance("SHA-256").digest(GROUP_SCRIPT.toByteArray()))
+
+    /** The page behind a group's invitation link. The same for every group: what the link says stays in the browser. */
+    fun group(release: AppRelease? = null): String = page("Family Chat group invitation", """<h1>You are invited to a Family Chat group</h1>
+<div class="code" id="name" style="font-family:inherit;letter-spacing:0">Group</div>
+<p id="none" hidden>This link is not complete. Ask for it again.</p>
+""" + (if (release == null) """<a class="btn" id="open" href="familychat://group/">Open in Family Chat</a>
+<p>You need the Family Chat app and an account on this server to join.</p>"""
+        else """<a class="btn" id="open" href="familychat://group/">Open in Family Chat</a>
+<p class="small">You need the Family Chat app and an account on this server to join. No app yet? Get it here, then ask a
+member for an invitation to Family Chat, and come back to this page.</p>
+${getTheApp(release)}""") + """
+<script>$GROUP_SCRIPT</script>""")
+
     private const val STYLE = """
 body{font-family:system-ui,sans-serif;background:#f4f6fc;color:#1b1f2a;margin:0;display:flex;min-height:100vh;align-items:center;justify-content:center}
 main{background:#fff;border-radius:20px;padding:32px 28px;max-width:440px;margin:16px;box-shadow:0 6px 24px rgba(34,81,204,.15);text-align:center}
@@ -18,6 +46,7 @@ ol{text-align:left;line-height:1.5;padding-left:1.3em;margin:12px 0}
 li{margin-bottom:8px}
 .small{color:#5a6072;font-size:.9rem}
 hr{border:0;border-top:1px solid #e3e7f3;margin:24px 0 0}
+[hidden]{display:none!important}
 """
 
     private fun page(title: String, body: String) = """<!doctype html>

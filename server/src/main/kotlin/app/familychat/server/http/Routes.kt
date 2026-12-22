@@ -88,15 +88,22 @@ private fun uuidOrNull(s: String?): UUID? = s?.let { runCatching { UUID.fromStri
 fun Route.apiRoutes(deps: Deps) {
     get("/v1/health") { call.respond(buildJsonObject { put("ok", true) }) }
 
-    fun io.ktor.server.application.ApplicationCall.pageHeaders() {
+    /** [script]: the fingerprint of the one script the page may run; none by default. */
+    fun io.ktor.server.application.ApplicationCall.pageHeaders(script: String? = null) {
         response.header("X-Content-Type-Options", "nosniff")
-        response.header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
+        response.header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'" + (script?.let { "; script-src 'sha256-$it'" } ?: ""))
         response.header("Referrer-Policy", "no-referrer")
     }
 
     get("/i/{code}") {
         call.pageHeaders()
         call.respondText(InvitePage.render(call.parameters["code"].orEmpty(), io { deps.appFiles.release() }), ContentType.Text.Html)
+    }
+
+    // A group's invitation link: one page for all of them. Which group it is stands after "#", and stays in the browser.
+    get("/g/{rest...}") {
+        call.pageHeaders(script = InvitePage.GROUP_SCRIPT_HASH)
+        call.respondText(InvitePage.group(io { deps.appFiles.release() }), ContentType.Text.Html)
     }
 
     // The app itself, for people who do not have it yet and for phones that update. One fixed file: nothing in the

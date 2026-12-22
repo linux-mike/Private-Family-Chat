@@ -1,5 +1,7 @@
 package app.familychat.android.data
 
+import kotlinx.coroutines.flow.map
+import app.familychat.core.msg.JoinRequest
 import app.familychat.protocol.GroupSettings
 import app.familychat.protocol.WireJson
 import app.familychat.core.msg.Group
@@ -19,6 +21,13 @@ class RoomGroupStore(db: AppDb) : GroupStore {
             settings = group.settings.takeIf { it != GroupSettings() }?.let { WireJson.encodeToString(GroupSettings.serializer(), it) }),
         group.members.mapIndexed { i, m -> GroupMemberEntity(group.id, m.userId, m.admin, i, m.since) },
     )
+
+    override suspend fun requests(groupId: String): List<JoinRequest> = dao.requests(groupId).map { JoinRequest(it.groupId, it.userId, it.at) }
+    override suspend fun addRequest(request: JoinRequest) = dao.addRequest(JoinRequestEntity(request.groupId, request.userId, request.at))
+    override suspend fun dropRequest(groupId: String, userId: String) = dao.dropRequest(groupId, userId)
+
+    /** Who waits to be let into the group, following every change. */
+    fun requestsFlow(groupId: String): Flow<List<JoinRequest>> = dao.requestsFlow(groupId).map { all -> all.map { JoinRequest(it.groupId, it.userId, it.at) } }
 
     /** The group, following every change; null while this phone does not know it. */
     fun groupFlow(id: String): Flow<Group?> = combine(dao.groupFlow(id), dao.membersFlow(id)) { g, members -> g?.toGroup(members) }

@@ -87,6 +87,19 @@ class RoomMessageStoreTest {
     }
 
     @Test
+    fun aMessageFromBeforeKeepsWhoPassedItOnAndTheLastOnesToReadAreFound() = runBlocking {
+        val old = msg("m1").copy(sharedBy = "anna-id", senderUserId = "ben-id")
+        store.insert(old); store.insert(msg("m2").copy(body = "", deleted = true)); store.insert(msg("m3")); store.insert(msg("m4", outgoing = true))
+        assertEquals("anna-id", store.messages("bob-id").first()[0].sharedBy)
+        assertNull(store.messages("bob-id").first()[2].sharedBy)
+        // what there is to read, the oldest first: not what was taken back, not more than asked for, not from before
+        assertEquals(listOf("m1", "m3", "m4"), store.lastWritten("bob-id", 0, 10).map { it.id })
+        assertEquals(listOf("m3", "m4"), store.lastWritten("bob-id", 0, 2).map { it.id })
+        assertEquals(emptyList(), store.lastWritten("bob-id", Long.MAX_VALUE, 10))
+        assertEquals(emptyList(), store.lastWritten("someone-else", 0, 10))
+    }
+
+    @Test
     fun outgoingStatusNeverMovesBackwards() = runBlocking {
         store.insert(msg("m1", outgoing = true))
         assertTrue(store.setOutgoingStatus("m1", MsgStatus.SENT))

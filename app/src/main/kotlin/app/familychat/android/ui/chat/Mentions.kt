@@ -28,6 +28,9 @@ import app.familychat.protocol.MENTION_ALL
 /** This phone's owner as others see them: the name that stands in a message that calls them. */
 val LocalOwnName = compositionLocalOf { "" }
 
+/** Links the app opens itself (a group's invitation of this server) instead of handing them to a browser: true if it took the link. */
+val LocalOwnLinks = compositionLocalOf<(String) -> Boolean> { { false } }
+
 /**
  * The names the people a message calls ([mentions]: user ids, or "all") were written with. The owner of this phone
  * is "You" everywhere else; in the words stands their own name ([ownName], if it is known).
