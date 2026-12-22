@@ -75,12 +75,17 @@ class RecordingStore(private val inner: InMemoryMessageStore = InMemoryMessageSt
     val threads: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     private fun note() { threads += Thread.currentThread().name }
     suspend fun chat(peerUserId: String) = inner.chat(peerUserId)
+    suspend fun everything(peerUserId: String) = inner.everything(peerUserId)
+    override suspend fun update(peerUserId: String, outgoing: Boolean, id: String, change: (app.familychat.core.msg.ChatMessage) -> app.familychat.core.msg.ChatMessage): Boolean { note(); return inner.update(peerUserId, outgoing, id, change) }
+    override suspend fun delete(peerUserId: String, outgoing: Boolean, id: String): Boolean { note(); return inner.delete(peerUserId, outgoing, id) }
     override suspend fun insert(m: app.familychat.core.msg.ChatMessage): Boolean { note(); return inner.insert(m) }
     override suspend fun setBody(peerUserId: String, outgoing: Boolean, id: String, body: String): Boolean { note(); return inner.setBody(peerUserId, outgoing, id, body) }
     override suspend fun outgoing(id: String) = inner.outgoing(id).also { note() }
     override suspend fun setOutgoingStatus(id: String, status: app.familychat.core.msg.MsgStatus): Boolean { note(); return inner.setOutgoingStatus(id, status) }
     override suspend fun message(peerUserId: String, outgoing: Boolean, id: String) = inner.message(peerUserId, outgoing, id).also { note() }
-    override suspend fun updateAttachment(peerUserId: String, outgoing: Boolean, id: String, change: (app.familychat.core.msg.MessageAttachment) -> app.familychat.core.msg.MessageAttachment): Boolean { note(); return inner.updateAttachment(peerUserId, outgoing, id, change) }
+    override suspend fun updateAttachment(peerUserId: String, outgoing: Boolean, id: String, change: (app.familychat.core.msg.MessageAttachment) -> app.familychat.core.msg.MessageAttachment): Boolean { note(); beforeAttachmentUpdate?.invoke(inner, id); return inner.updateAttachment(peerUserId, outgoing, id, change) }
+    /** For tests: runs right before a file's state is written, e.g. to let something else happen in that very moment. */
+    var beforeAttachmentUpdate: (suspend (InMemoryMessageStore, String) -> Unit)? = null
     override suspend fun incompleteDownloads() = inner.incompleteDownloads().also { note() }
     override suspend fun pendingOutgoing() = inner.pendingOutgoing().also { note() }
     override suspend fun sentUnconfirmed(peerUserId: String, limit: Int) = inner.sentUnconfirmed(peerUserId, limit).also { note() }

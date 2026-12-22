@@ -2,6 +2,32 @@
 
 package app.familychat.android.ui.chat
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.automirrored.filled.Forward
+import androidx.compose.material.icons.automirrored.filled.Reply
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.material3.SmallFloatingActionButton
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
+import app.familychat.core.msg.quote
+import kotlinx.coroutines.delay
 import app.familychat.android.call.groupCallBar
 import app.familychat.android.call.StartGroupCallDialog
 import app.familychat.android.call.GroupCallBar
@@ -131,13 +157,19 @@ fun StatusTick(status: MsgStatus, onBubble: Boolean, modifier: Modifier = Modifi
     }
 }
 
+private fun ChatMessage.pickKey(): String = (if (outgoing) "o" else "i") + id
+
 @Composable
-fun ChatScreen(peerUserId: String, onBack: () -> Unit, onContact: () -> Unit, onMedia: () -> Unit, onView: (ChatMessage) -> Unit) {
+fun ChatScreen(peerUserId: String, onBack: () -> Unit, onContact: () -> Unit, onMedia: () -> Unit, onView: (ChatMessage) -> Unit, onOpenChat: (String) -> Unit = {}) {
     val c = container()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
+    val chatColors = FamilyChatTheme.chatColors
     val contact by c.contacts.contact(peerUserId).collectAsStateWithLifecycle(initialValue = null)
-    val messages by c.messages.messages(peerUserId).collectAsStateWithLifecycle(initialValue = emptyList())
+    // Null until the chat has been read from the database: only then is there a "top of the chat" to show.
+    val stored by c.messages.messages(peerUserId).collectAsStateWithLifecycle(initialValue = null)
+    val messages = stored ?: emptyList()
     val typingSet by c.typing.collectAsStateWithLifecycle()
     // A group chat: [peerUserId] is the group's chat id, and the people in it are looked up by id.
     val groupId = remember(peerUserId) { groupIdOf(peerUserId) }
@@ -152,6 +184,7 @@ fun ChatScreen(peerUserId: String, onBack: () -> Unit, onContact: () -> Unit, on
     val name = group?.name ?: contact?.displayName ?: (if (isGroup) "" else unknown)
     val removed = contact?.removed == true
     val inGroup = group?.has(selfId) == true
+    val canSend = if (isGroup) inGroup else !removed
     val memberLine = remember(group, people) {
         group?.let { g ->
             val others = g.members.filter { it.userId != selfId }.map { people[it.userId]?.displayName ?: unknown }.sortedWith(String.CASE_INSENSITIVE_ORDER)
@@ -168,10 +201,37 @@ fun ChatScreen(peerUserId: String, onBack: () -> Unit, onContact: () -> Unit, on
     val save = rememberSaveAction()
     LaunchedEffect(Unit) { c.notices.collect { Toast.makeText(context, it, Toast.LENGTH_LONG).show() } }
 
+    // ---- picking messages, and what is being answered or edited
+    var picked by remember { mutableStateOf(emptySet<String>()) }
+    // Kept by key, so that they outlive a look at a photo or at the contact: otherwise the words written for an edit
+    // would go out as a new message. Looked up afresh each time: a message that has gone is not answered or edited.
+    var replyKey by rememberSaveable(peerUserId) { mutableStateOf<String?>(null) }
+    var editKey by rememberSaveable(peerUserId) { mutableStateOf<String?>(null) }
+    val replyTo = replyKey?.let { k -> messages.firstOrNull { it.kind == MsgKind.TEXT && !it.deleted && it.pickKey() == k } }
+    val editing = editKey?.let { k -> messages.firstOrNull { it.kind == MsgKind.TEXT && !it.deleted && it.pickKey() == k } }
+    var askDelete by remember { mutableStateOf(false) }
+    var forwarding by remember { mutableStateOf<List<ChatMessage>?>(null) }
+    var reactionsOf by remember { mutableStateOf<String?>(null) }
+    var moreEmojiFor by remember { mutableStateOf<String?>(null) }
+    var flash by remember { mutableStateOf<String?>(null) }
+    var pickMenu by remember { mutableStateOf(false) }
+    val selected = remember(messages, picked) { if (picked.isEmpty()) emptyList() else messages.filter { it.kind == MsgKind.TEXT && it.pickKey() in picked } }
+    val actions = selectionActions(selected, System.currentTimeMillis(), c.editWindowMs, c.deleteWindowMs, canSend)
+    fun unpick() { picked = emptySet(); pickMenu = false }
+    fun toggle(m: ChatMessage) { val k = m.pickKey(); picked = if (k in picked) picked - k else picked + k }
+    // What was picked has gone meanwhile (deleted on this phone): nothing is left to act on.
+    LaunchedEffect(picked, selected.size) { if (picked.isNotEmpty() && selected.isEmpty()) unpick() }
+    LaunchedEffect(flash) { if (flash != null) { delay(1400); flash = null } }
+    BackHandler(enabled = picked.isNotEmpty()) { unpick() }
+    fun stopEditing() { if (editKey != null) { editKey = null; draft = "" } }
+    // What was being edited has gone (deleted meanwhile): its words are not left behind to be sent as a new message.
+    LaunchedEffect(stored != null, editKey, editing == null) { if (stored != null && editKey != null && editing == null) { editKey = null; draft = "" } }
+
     fun tap(m: ChatMessage) {
         val a = m.attachment
         val path = m.filePath()
         when {
+            m.deleted -> Unit
             m.outgoing && m.status == MsgStatus.FAILED -> scope.launch { c.retry(m.id) }
             a == null -> Unit
             path == null -> if (m.fileState() == FileState.WAITING) c.download(peerUserId, m.id)
@@ -190,15 +250,33 @@ fun ChatScreen(peerUserId: String, onBack: () -> Unit, onContact: () -> Unit, on
     LaunchedEffect(newestKey) { if (listState.firstVisibleItemIndex <= 3) listState.animateScrollToItem(0) }
 
     val items = remember(messages) { chatTimeline(messages, ZoneId.systemDefault()).asReversed() }
-    // In a group, the first message of each run of one person's messages carries their name and picture.
-    val runStarts = remember(messages, isGroup) {
-        if (!isGroup) emptySet() else buildSet {
-            var prev: ChatMessage? = null
-            for (m in messages) {
-                if (!m.outgoing && m.kind == MsgKind.TEXT && (prev == null || prev.outgoing || prev.kind != MsgKind.TEXT || prev.senderUserId != m.senderUserId)) add(m.id)
-                prev = m
-            }
+    // Messages one person wrote in a row belong together: they sit closer, the first carries the name (in a group),
+    // the last the small corner.
+    val runs = remember(messages) {
+        val starts = HashSet<String>(); val ends = HashSet<String>()
+        fun together(a: ChatMessage, b: ChatMessage) = a.kind == MsgKind.TEXT && b.kind == MsgKind.TEXT && a.outgoing == b.outgoing &&
+            a.senderUserId == b.senderUserId && day(a.shownAt()) == day(b.shownAt())
+        messages.forEachIndexed { i, m ->
+            if (m.kind != MsgKind.TEXT) return@forEachIndexed
+            if (i == 0 || !together(messages[i - 1], m)) starts += m.pickKey()
+            if (i == messages.lastIndex || !together(m, messages[i + 1])) ends += m.pickKey()
         }
+        starts to ends
+    }
+
+    /** Brings a message into view and lets it light up for a moment. */
+    fun show(messageId: String, animated: Boolean = true): Boolean {
+        val i = items.indexOfFirst { it is TimelineItem.Msg && it.message.kind == MsgKind.TEXT && it.message.id == messageId }
+        if (i < 0) return false
+        val key = (items[i] as TimelineItem.Msg).message.pickKey()
+        scope.launch { if (animated) listState.animateScrollToItem(i) else listState.scrollToItem(i); flash = key }
+        return true
+    }
+    // Opened from the list of starred messages: go to that message.
+    val focus by c.focus.collectAsStateWithLifecycle()
+    LaunchedEffect(focus, items.size) {
+        val f = focus
+        if (f != null && f.first == peerUserId && items.isNotEmpty()) { c.focus.value = null; show(f.second, animated = false) }
     }
 
     // The call that is running in this group, if any: it can be joined, and one's own leads back to the call screen.
@@ -219,11 +297,42 @@ fun ChatScreen(peerUserId: String, onBack: () -> Unit, onContact: () -> Unit, on
     }
 
     Scaffold(
+        containerColor = chatColors.chatBackground,
         topBar = {
-            TopAppBar(
+            if (picked.isNotEmpty()) {
+                // Messages are picked: the bar offers what can be done with them.
+                val count = stringResource(R.string.selected_count, selected.size)
+                TopAppBar(
+                    title = { Text(selected.size.toString(), Modifier.semantics { contentDescription = count }) },
+                    navigationIcon = { IconButton(onClick = { unpick() }) { Icon(Icons.Filled.Close, stringResource(R.string.action_close_selection)) } },
+                    actions = {
+                        val one = selected.singleOrNull()
+                        if (actions.reply && one != null) IconButton(onClick = { stopEditing(); replyKey = one.pickKey(); unpick() }) { Icon(Icons.AutoMirrored.Filled.Reply, stringResource(R.string.action_reply)) }
+                        if (actions.star || actions.unstar) IconButton(onClick = { val list = selected; val on = actions.star; unpick(); scope.launch { c.star(peerUserId, list, on) } }) {
+                            if (actions.star) Icon(Icons.Filled.Star, stringResource(R.string.action_star)) else Icon(Icons.Filled.StarBorder, stringResource(R.string.action_unstar))
+                        }
+                        IconButton(onClick = { askDelete = true }) { Icon(Icons.Filled.Delete, stringResource(R.string.delete)) }
+                        if (actions.copy) IconButton(onClick = { copyToClipboard(context, copyText(selected)); Toast.makeText(context, R.string.copied, Toast.LENGTH_SHORT).show(); unpick() }) {
+                            Icon(Icons.Filled.ContentCopy, stringResource(R.string.copy))
+                        }
+                        if (actions.forward) IconButton(onClick = { forwarding = selected }) { Icon(Icons.AutoMirrored.Filled.Forward, stringResource(R.string.action_forward)) }
+                        if (one != null && (actions.edit || actions.save)) {
+                            IconButton(onClick = { pickMenu = true }) { Icon(Icons.Filled.MoreVert, stringResource(R.string.menu)) }
+                            DropdownMenu(pickMenu, { pickMenu = false }) {
+                                if (actions.edit) DropdownMenuItem({ Text(stringResource(R.string.action_edit)) }, { replyKey = null; editKey = one.pickKey(); draft = one.body; unpick() })
+                                if (actions.save) {
+                                    DropdownMenuItem({ Text(stringResource(R.string.save)) }, { one.attachment?.let(save); unpick() })
+                                    DropdownMenuItem({ Text(stringResource(R.string.share)) }, { val path = one.filePath(); if (path != null) shareFile(context, path, one.attachment!!.mime); unpick() })
+                                }
+                            }
+                        }
+                    },
+                    colors = brandBarColors(),
+                )
+            } else TopAppBar(
                 title = {
                     Row(Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onContact).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (groupId != null) GroupAvatar(groupId, group?.photo, size = 36.dp) else Avatar(peerUserId, name, contact?.avatarVersion ?: 0, size = 36.dp)
+                        if (groupId != null) GroupAvatar(groupId, group?.photo, size = 38.dp) else Avatar(peerUserId, name, contact?.avatarVersion ?: 0, size = 38.dp)
                         Spacer(Modifier.width(10.dp))
                         Column {
                             Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
@@ -264,34 +373,75 @@ fun ChatScreen(peerUserId: String, onBack: () -> Unit, onContact: () -> Unit, on
         Column(Modifier.fillMaxSize().padding(pad).imePadding()) {
             if (isGroup && inGroup) GroupCallBanner(callBar, video = running?.video == true, people = ((running?.members ?: emptySet()) - selfId).map { people[it]?.displayName ?: unknown },
                 onJoin = { groupCall(running?.video == true) }, onOpen = { CallActivity.show(context) })
-            LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState, reverseLayout = true,
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                items(items, key = { it.key }) { item ->
-                    when (item) {
-                        is TimelineItem.Day -> Notice(when (item.date) {
-                            LocalDate.now() -> stringResource(R.string.today)
-                            LocalDate.now().minusDays(1) -> stringResource(R.string.yesterday)
-                            else -> dateFmt.format(item.date)
-                        })
-                        is TimelineItem.Msg -> when (item.message.kind) {
-                            MsgKind.GROUP_NOTE -> groupNoteText(context, item.message, selfId, ::nameOf)?.let { Notice(it) }
-                            MsgKind.TEXT -> Bubble(item.message,
-                                inGroupChat = isGroup,
-                                sender = item.message.senderUserId?.takeIf { item.message.id in runStarts }?.let { id -> Sender(id, nameOf(id), people[id]?.avatarVersion ?: 0) },
-                                onTap = { tap(item.message) },
-                                onCopy = { copyToClipboard(context, item.message.body); Toast.makeText(context, R.string.copied, Toast.LENGTH_SHORT).show() },
-                                onSave = { item.message.attachment?.let(save) },
-                                onShare = { val m = item.message; val path = m.filePath(); if (path != null) shareFile(context, path, m.attachment!!.mime) })
-                            MsgKind.UNDECRYPTABLE -> Notice(stringResource(R.string.notice_undecryptable))
-                            MsgKind.UNSUPPORTED -> Notice(stringResource(R.string.notice_unsupported))
-                            MsgKind.CALL -> CallLine(item.message) { video ->
-                                if (isGroup) { if (inGroup && (group?.members?.size ?: 0) >= 2) groupCall(video) }
-                                else if (!removed) CallActivity.call(context, peerUserId, video)
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                LazyColumn(Modifier.fillMaxSize(), state = listState, reverseLayout = true,
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    items(items, key = { it.key }) { item ->
+                        when (item) {
+                            is TimelineItem.Day -> Notice(when (item.date) {
+                                LocalDate.now() -> stringResource(R.string.today)
+                                LocalDate.now().minusDays(1) -> stringResource(R.string.yesterday)
+                                else -> dateFmt.format(item.date)
+                            })
+                            is TimelineItem.Msg -> when (item.message.kind) {
+                                MsgKind.GROUP_NOTE -> groupNoteText(context, item.message, selfId, ::nameOf)?.let { Notice(it) }
+                                MsgKind.TEXT -> {
+                                    val m = item.message
+                                    val key = m.pickKey()
+                                    val isPicked = key in picked
+                                    val light by animateColorAsState(if (isPicked || flash == key) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else Color.Transparent, label = "picked")
+                                    Box(Modifier.fillMaxWidth().padding(top = if (key in runs.first) 6.dp else 0.dp).background(light).semantics { this.selected = isPicked }
+                                        .padding(horizontal = 10.dp, vertical = 1.dp)) {
+                                        SwipeToReply(enabled = canSend && !m.deleted && picked.isEmpty(), onReply = { stopEditing(); replyKey = m.pickKey() }) {
+                                            Bubble(m, selfId, ::nameOf,
+                                                inGroupChat = isGroup,
+                                                sender = m.senderUserId?.takeIf { isGroup && !m.outgoing && key in runs.first }?.let { id -> Sender(id, nameOf(id), people[id]?.avatarVersion ?: 0) },
+                                                endsRun = key in runs.second,
+                                                onTap = { if (picked.isNotEmpty()) toggle(m) else tap(m) },
+                                                onLongPress = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); toggle(m) },
+                                                onQuote = {
+                                                    val q = m.replyTo
+                                                    if (picked.isNotEmpty()) toggle(m)
+                                                    else if (q != null && !show(q.id)) Toast.makeText(context, R.string.original_not_found, Toast.LENGTH_SHORT).show()
+                                                },
+                                                onReactions = { if (picked.isNotEmpty()) toggle(m) else reactionsOf = key })
+                                        }
+                                        // The one message that is picked can be reacted to at once, right where it is.
+                                        if (isPicked && picked.size == 1 && actions.react && !askDelete && forwarding == null) {
+                                            val lift = with(LocalDensity.current) { 58.dp.roundToPx() }
+                                            val mine = m.reactions[selfId]
+                                            Popup(alignment = if (m.outgoing) Alignment.TopEnd else Alignment.TopStart, offset = IntOffset(0, -lift),
+                                                properties = PopupProperties(focusable = false)) {
+                                                ReactionBar(mine,
+                                                    onPick = { emoji -> unpick(); scope.launch { c.react(peerUserId, m.id, if (emoji == mine) "" else emoji) } },
+                                                    onMore = { moreEmojiFor = m.id; unpick() })
+                                            }
+                                        }
+                                    }
+                                }
+                                MsgKind.UNDECRYPTABLE -> Notice(stringResource(R.string.notice_undecryptable))
+                                MsgKind.UNSUPPORTED -> Notice(stringResource(R.string.notice_unsupported))
+                                MsgKind.CALL -> Box(Modifier.padding(horizontal = 10.dp)) {
+                                    CallLine(item.message) { video ->
+                                        if (isGroup) { if (inGroup && (group?.members?.size ?: 0) >= 2) groupCall(video) }
+                                        else if (!removed) CallActivity.call(context, peerUserId, video)
+                                    }
+                                }
+                                MsgKind.SECURITY_CODE_CHANGED -> Notice(stringResource(R.string.notice_security_changed, name))
+                                MsgKind.CHANGE -> Unit   // never stored for the screen
                             }
-                            MsgKind.SECURITY_CODE_CHANGED -> Notice(stringResource(R.string.notice_security_changed, name))
                         }
                     }
+                    // Not before the messages are there: the list would hold on to this line and open at the oldest message.
+                    if (stored != null) item(key = "encrypted") { EncryptedNotice() }
+                }
+                // Far up in the chat: one tap leads back to the newest message.
+                val farUp by remember { derivedStateOf { listState.firstVisibleItemIndex > 4 } }
+                if (farUp) SmallFloatingActionButton(onClick = { scope.launch { listState.animateScrollToItem(0) } },
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 10.dp),
+                    containerColor = chatColors.field, contentColor = MaterialTheme.colorScheme.onSurfaceVariant, shape = CircleShape) {
+                    Icon(Icons.Filled.KeyboardArrowDown, stringResource(R.string.scroll_to_newest))
                 }
             }
             if (isGroup && group == null) {
@@ -303,24 +453,72 @@ fun ChatScreen(peerUserId: String, onBack: () -> Unit, onContact: () -> Unit, on
                 Text(stringResource(R.string.contact_removed_notice, name), Modifier.fillMaxWidth().padding(16.dp).navigationBarsPadding(),
                     textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
+                val answered = replyTo
+                val changed = editing
                 Composer(peerUserId, draft,
                     onDraftChange = {
                         draft = it.take(16_000)
                         val now = System.currentTimeMillis()
-                        if (it.isEmpty()) { c.setTyping(peerUserId, false); lastTypingSent = 0 }
+                        if (it.isEmpty() || changed != null) { c.setTyping(peerUserId, false); lastTypingSent = 0 }
                         else if (now - lastTypingSent > 3_000) { c.setTyping(peerUserId, true); lastTypingSent = now }
                     },
                     onSend = {
                         val text = draft.trim()
-                        if (text.isNotEmpty()) {
-                            draft = ""; lastTypingSent = 0
+                        if (changed != null) {
+                            if (text.isNotEmpty()) {
+                                editKey = null; draft = ""
+                                if (text != changed.body) scope.launch { c.editMessage(peerUserId, changed.id, text) }
+                            }
+                        } else if (text.isNotEmpty()) {
+                            val quote = answered?.quote(selfId)
+                            replyKey = null; draft = ""; lastTypingSent = 0
                             c.setTyping(peerUserId, false)
-                            scope.launch { c.sendText(peerUserId, text); listState.animateScrollToItem(0) }
+                            scope.launch { c.sendText(peerUserId, text, quote); listState.animateScrollToItem(0) }
                         }
                     },
-                    takeCaption = { draft.trim().also { if (it.isNotEmpty()) { draft = ""; lastTypingSent = 0; c.setTyping(peerUserId, false) } } })
+                    takeCaption = { draft.trim().also { if (it.isNotEmpty()) { draft = ""; lastTypingSent = 0; c.setTyping(peerUserId, false) } } },
+                    takeReply = { replyTo?.quote(selfId).also { replyKey = null } },
+                    editing = changed != null,
+                    above = when {
+                        changed != null -> ({ ReplyBar(title = "", text = changed.body, editing = true, onClose = { stopEditing() }) })
+                        answered != null -> ({
+                            val q = answered.quote(selfId)
+                            ReplyBar(title = nameOf(q.sender), text = quoteText(q), editing = false, onClose = { replyKey = null }, media = q.media)
+                        })
+                        else -> null
+                    })
             }
         }
+    }
+
+    // ---- what the bar's buttons ask
+    if (askDelete && selected.isNotEmpty()) {
+        fun done(list: List<ChatMessage>) {
+            askDelete = false; unpick()
+            if (list.any { it.id == replyTo?.id }) replyKey = null
+            if (list.any { it.id == editing?.id }) stopEditing()
+        }
+        DeleteMessagesDialog(selected.size, forEveryone = actions.deleteForEveryone,
+            onForEveryone = { val list = selected; done(list); scope.launch { c.deleteForEveryone(peerUserId, list) } },
+            onForMe = { val list = selected; done(list); scope.launch { c.deleteForMe(peerUserId, list) } },
+            onDismiss = { askDelete = false })
+    }
+    forwarding?.let { list ->
+        ForwardDialog(onDismiss = { forwarding = null }) { targets ->
+            forwarding = null; unpick()
+            c.forward(list, targets)
+            // as in WhatsApp: passed on to one chat, that chat opens
+            targets.singleOrNull()?.takeIf { it != peerUserId }?.let(onOpenChat)
+        }
+    }
+    reactionsOf?.let { key ->
+        val m = messages.firstOrNull { it.kind == MsgKind.TEXT && it.pickKey() == key }
+        if (m == null || m.reactions.isEmpty()) reactionsOf = null
+        else ReactionsSheet(m.reactions, selfId, ::nameOf, { people[it]?.avatarVersion ?: 0 },
+            onRemoveMine = { reactionsOf = null; scope.launch { c.react(peerUserId, m.id, "") } }, onDismiss = { reactionsOf = null })
+    }
+    moreEmojiFor?.let { id ->
+        EmojiSheet(onPick = { emoji -> moreEmojiFor = null; scope.launch { c.react(peerUserId, id, emoji) } }, onDismiss = { moreEmojiFor = null })
     }
     if (confirmExit && groupId != null) {
         AlertDialog(onDismissRequest = { confirmExit = false },
@@ -341,61 +539,26 @@ fun ChatScreen(peerUserId: String, onBack: () -> Unit, onContact: () -> Unit, on
     }
 }
 
-/** Who wrote a message in a group chat, shown with the first message of a run. */
-private class Sender(val userId: String, val name: String, val avatarVersion: Int)
-
+/** A date line or a note in the middle of the chat. */
 @Composable
 private fun Notice(text: String) {
-    Box(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
-        Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(10.dp)) {
-            Text(text, Modifier.padding(horizontal = 12.dp, vertical = 6.dp), style = MaterialTheme.typography.labelMedium,
+    Box(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
+        Surface(color = FamilyChatTheme.chatColors.notice, shape = RoundedCornerShape(10.dp), shadowElevation = 1.dp) {
+            Text(text, Modifier.padding(horizontal = 12.dp, vertical = 5.dp), style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
         }
     }
 }
 
+/** At the very top of every chat: what this app is for. */
 @Composable
-private fun Bubble(m: ChatMessage, inGroupChat: Boolean = false, sender: Sender? = null, onTap: () -> Unit, onCopy: () -> Unit, onSave: () -> Unit, onShare: () -> Unit) {
-    val colors = FamilyChatTheme.chatColors
-    val failed = m.outgoing && m.status == MsgStatus.FAILED
-    val att = m.attachment
-    val picture = att != null && (att.kind == AttachmentKind.IMAGE || att.kind == AttachmentKind.VIDEO)
-    val bg = when { failed -> MaterialTheme.colorScheme.error; m.outgoing -> colors.outgoingBubble; else -> colors.incomingBubble }
-    val fg = when { failed -> MaterialTheme.colorScheme.onError; m.outgoing -> colors.onOutgoingBubble; else -> colors.onIncomingBubble }
-    val shape = if (m.outgoing) RoundedCornerShape(16.dp, 16.dp, 4.dp, 16.dp) else RoundedCornerShape(16.dp, 16.dp, 16.dp, 4.dp)
-    var menu by remember { mutableStateOf(false) }
-    val hasFile = m.filePath() != null
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (m.outgoing) Arrangement.End else Arrangement.Start) {
-        if (inGroupChat && !m.outgoing) {
-            // the writer's picture beside the first message of their run; the rest line up under it
-            if (sender != null) Avatar(sender.userId, sender.name, sender.avatarVersion, size = 28.dp) else Spacer(Modifier.width(28.dp))
-            Spacer(Modifier.width(6.dp))
-        }
-        Box {
-            Column(
-                Modifier.widthIn(max = 320.dp).clip(shape).background(bg)
-                    .combinedClickable(onClick = onTap, onLongClick = { if (hasFile) menu = true else if (m.body.isNotEmpty()) onCopy() })
-                    .padding(horizontal = if (picture) 4.dp else 12.dp, vertical = if (picture) 4.dp else 7.dp),
-                horizontalAlignment = Alignment.End,
-            ) {
-                if (sender != null) Text(sender.name, color = senderColor(sender.userId), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.align(Alignment.Start).padding(start = if (picture) 8.dp else 0.dp, end = if (picture) 8.dp else 0.dp, bottom = 2.dp))
-                if (att != null) AttachmentBody(m, fg, Modifier.align(Alignment.Start))
-                if (m.body.isNotEmpty()) {
-                    Text(m.body, color = fg, style = MaterialTheme.typography.bodyLarge,
-                        modifier = Modifier.align(Alignment.Start).then(if (picture) Modifier.widthIn(max = 248.dp).padding(start = 8.dp, end = 8.dp, top = 6.dp) else Modifier))
-                }
-                Row(Modifier.padding(horizontal = if (picture) 8.dp else 0.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (failed) (if (att?.failure != null) failureText(att) else stringResource(R.string.status_failed)) else formatTime(m.shownAt()),
-                        color = fg.copy(alpha = 0.85f), style = MaterialTheme.typography.labelSmall)
-                    if (m.outgoing) { Spacer(Modifier.width(4.dp)); StatusTick(m.status, onBubble = true, Modifier.size(16.dp)) }
-                }
-            }
-            DropdownMenu(menu, { menu = false }) {
-                DropdownMenuItem({ Text(stringResource(R.string.save)) }, { menu = false; onSave() })
-                DropdownMenuItem({ Text(stringResource(R.string.share)) }, { menu = false; onShare() })
-                if (m.body.isNotEmpty()) DropdownMenuItem({ Text(stringResource(R.string.copy)) }, { menu = false; onCopy() })
+private fun EncryptedNotice() {
+    Box(Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 10.dp), contentAlignment = Alignment.Center) {
+        Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(12.dp)) {
+            Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.Lock, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.chat_encrypted_notice), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSecondaryContainer)
             }
         }
     }

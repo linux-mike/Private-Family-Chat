@@ -103,6 +103,15 @@ data class MessageEntity(
     val attFailure: String? = null,
     /** Who wrote an incoming message of a group chat (schema version 3); null in a one-to-one chat. */
     val sender: String? = null,
+    // What can happen to a message after it was sent (schema version 5).
+    /** The message this one answers, as JSON (protocol's `Quote`). */
+    val replyTo: String? = null,
+    @ColumnInfo(defaultValue = "0") val forwarded: Boolean = false,
+    val editedAt: Long? = null,
+    @ColumnInfo(defaultValue = "0") val deleted: Boolean = false,
+    @ColumnInfo(defaultValue = "0") val starred: Boolean = false,
+    /** Who reacted with what, as a JSON object (user id → emoji); null for none. */
+    val reactions: String? = null,
 )
 
 /** A group as this phone knows it (mirrors core's `Group`; its members are in [GroupMemberEntity]). */

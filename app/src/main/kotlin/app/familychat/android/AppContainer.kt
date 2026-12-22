@@ -1,5 +1,10 @@
 package app.familychat.android
 
+import app.familychat.android.ui.theme.ThemeSetting
+import app.familychat.core.msg.TransferState
+import app.familychat.core.msg.OutgoingAttachment
+import app.familychat.core.msg.ChatMessage
+import app.familychat.protocol.Quote
 import app.familychat.android.update.UpdateNotice
 import app.familychat.android.update.Updater
 import app.familychat.android.update.hideUpdateNotification
@@ -110,6 +115,8 @@ class AppContainer(private val app: Application) {
     val calls = Calls(app, this)
     val updater = Updater(java.io.File(app.cacheDir, "update"), BuildConfig.VERSION_CODE, scope,
         android.os.SystemClock::elapsedRealtime, release = { api.appRelease() }, download = { to, max, progress -> api.downloadApp(to, max, progress) })
+    /** The dark or the light look. */
+    val theme = ThemeSetting(app.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE))
     /** Tells about a newer version when the app is not on the screen: see ConnectionService. */
     val updateNotice = UpdateNotice(app.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE),
         show = { showUpdateNotification(app, it) }, hide = { hideUpdateNotification(app) })
@@ -206,6 +213,11 @@ class AppContainer(private val app: Application) {
             is EngineEvent.StatusChanged -> Unit
             is EngineEvent.AttachmentChanged -> Unit   // the screens observe the database
             is EngineEvent.GroupChanged -> Unit
+            is EngineEvent.MessageChanged -> {
+                // A message that is gone takes its file with it; a notification that quoted it is brought up to date.
+                e.droppedFile?.let { files.delete(listOf(it)) }
+                if (openChat.value != e.peerUserId) notifier.refresh(e.peerUserId)
+            }
         }
     }
 
@@ -253,7 +265,54 @@ class AppContainer(private val app: Application) {
         }
     }
 
-    suspend fun sendText(peerUserId: String, body: String) { sendOrRefuse { runtime?.engine?.sendText(peerUserId, body) } }
+    suspend fun sendText(peerUserId: String, body: String, replyTo: Quote? = null) { sendOrRefuse { runtime?.engine?.sendText(peerUserId, body, replyTo) } }
+
+    // ---- what happens to a message afterwards
+
+    /** The message to bring into view when its chat opens (from the starred list). */
+    val focus = MutableStateFlow<Pair<String, String>?>(null)
+    val editWindowMs: Long get() = runtime?.engine?.editWindowMs ?: (15 * 60_000L)
+    val deleteWindowMs: Long get() = runtime?.engine?.deleteWindowMs ?: (60 * 3600_000L)
+
+    /** Runs a change to a message; says so if the message does not allow it any more (too late, already deleted). */
+    private suspend fun change(what: suspend (MessageEngine) -> Unit): Boolean {
+        val engine = runtime?.engine ?: return false
+        return try { what(engine); true }
+        catch (e: IllegalStateException) { notices.tryEmit(R.string.too_late_to_change); false }
+        catch (e: IllegalArgumentException) { notices.tryEmit(R.string.too_late_to_change); false }
+    }
+    suspend fun react(chatId: String, messageId: String, emoji: String) = change { it.react(chatId, messageId, emoji) }
+    suspend fun editMessage(chatId: String, messageId: String, body: String) = change { it.edit(chatId, messageId, body) }
+    suspend fun deleteForEveryone(chatId: String, messages: List<ChatMessage>) = runIn(scope) { for (m in messages) change { it.deleteForEveryone(chatId, m.id) } }
+    suspend fun deleteForMe(chatId: String, messages: List<ChatMessage>) = runIn(scope) { for (m in messages) runtime?.engine?.deleteForMe(chatId, m.outgoing, m.id) }
+    suspend fun star(chatId: String, messages: List<ChatMessage>, starred: Boolean) { for (m in messages) runtime?.engine?.star(chatId, m.outgoing, m.id, starred) }
+
+    /**
+     * Passes [messages] on to the chats [targets], marked as forwarded. A file is copied, so that each chat keeps its own.
+     * A message whose file is not on this phone (yet) cannot go: the person is told.
+     */
+    fun forward(messages: List<ChatMessage>, targets: List<String>) {
+        val engine = runtime?.engine ?: return
+        scope.launch {
+            var skipped = false
+            for (m in messages) {
+                if (m.deleted || m.kind != MsgKind.TEXT) continue
+                val a = m.attachment
+                val path = a?.localPath?.takeIf { m.outgoing || a.transfer == TransferState.DONE }
+                if (a != null && path == null) { skipped = true; continue }
+                if (a == null && m.body.isBlank()) { skipped = true; continue }   // nothing in it to pass on
+                for (target in targets) {
+                    if (a == null || path == null) { sendOrRefuse { engine.sendText(target, m.body, forwarded = true) }; continue }
+                    val copy = try {
+                        withContext(Dispatchers.IO) { files.newOutgoing("." + File(path).extension.ifEmpty { "bin" }).also { File(path).copyTo(it, overwrite = true) } }
+                    } catch (e: java.io.IOException) { skipped = true; null } ?: continue
+                    val meta = OutgoingAttachment(a.kind, a.mime, a.fileName, a.width, a.height, a.durationMs, a.preview)
+                    sendOrRefuse({ copy.delete() }) { engine.sendAttachment(target, copy, meta, m.body, forwarded = true) }
+                }
+            }
+            if (skipped) notices.tryEmit(R.string.forward_skipped)
+        }
+    }
     suspend fun retry(messageId: String) { sendOrRefuse { runtime?.engine?.retry(messageId) } }
     fun setTyping(peerUserId: String, typing: Boolean) { if (!isGroupChat(peerUserId)) runtime?.engine?.setTyping(peerUserId, typing) }
 
@@ -289,7 +348,7 @@ class AppContainer(private val app: Application) {
      * Makes a picked item ready (shrinks a photo, converts a video, copies a document) and sends it. Runs in the app's
      * own scope: leaving the chat while a video converts must not lose it. [scratch] is deleted afterwards (a camera shot).
      */
-    fun sendPicked(peerUserId: String, uri: Uri, kind: Pick, caption: String = "", scratch: File? = null) {
+    fun sendPicked(peerUserId: String, uri: Uri, kind: Pick, caption: String = "", scratch: File? = null, replyTo: Quote? = null) {
         // Not lazily: the count goes up at once, and the launches queue on the lock in the order they were picked.
         preparing.update { it + (peerUserId to (it[peerUserId] ?: 0) + 1) }
         scope.launch {
@@ -301,7 +360,7 @@ class AppContainer(private val app: Application) {
                         Pick.VIDEO -> VideoPrep.prepare(app, uri, files)
                         Pick.DOCUMENT -> withContext(Dispatchers.IO) { FilePrep.prepare(app, uri, files) }
                     }
-                    sendPrepared(peerUserId, prepared, caption)
+                    sendPrepared(peerUserId, prepared, caption, replyTo)
                 }
             } catch (e: MediaTooLargeException) {
                 notices.tryEmit(R.string.media_too_large)
@@ -314,11 +373,11 @@ class AppContainer(private val app: Application) {
         }
     }
 
-    suspend fun sendPrepared(peerUserId: String, prepared: Prepared, caption: String = "") {
+    suspend fun sendPrepared(peerUserId: String, prepared: Prepared, caption: String = "", replyTo: Quote? = null) {
         val engine = runtime?.engine
         if (engine == null) { prepared.file.delete(); return }
         // Converting a video takes a while: this person may have been removed from the group meanwhile.
-        sendOrRefuse({ prepared.file.delete() }) { engine.sendAttachment(peerUserId, prepared.file, prepared.meta, caption) }
+        sendOrRefuse({ prepared.file.delete() }) { engine.sendAttachment(peerUserId, prepared.file, prepared.meta, caption, replyTo) }
     }
 
     /** Fetches a received file. Runs in the app's scope so it finishes even if the chat is closed meanwhile. */

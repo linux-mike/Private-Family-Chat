@@ -1,5 +1,15 @@
 package app.familychat.android.ui.chat
 
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.SolidColor
+import app.familychat.android.ui.theme.FamilyChatTheme
+import app.familychat.protocol.Quote
 import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.pm.PackageManager
@@ -43,7 +53,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -89,11 +98,16 @@ import java.io.File
 
 /**
  * The bar at the bottom of a chat: attach a file, write, and send — or, while nothing is written, hold the
- * microphone to record a voice message. [takeCaption] hands over what is written (and clears it) to go with a file.
+ * microphone to record a voice message. [takeCaption] hands over what is written (and clears it) to go with a file,
+ * [takeReply] the message that is being answered, if any. [above] is shown on top of the field (that message, or the
+ * one that is being [editing]: then there is nothing to attach or record, only the changed words to send).
  */
 @Composable
-fun Composer(peerUserId: String, draft: String, onDraftChange: (String) -> Unit, onSend: () -> Unit, takeCaption: () -> String) {
+fun Composer(peerUserId: String, draft: String, onDraftChange: (String) -> Unit, onSend: () -> Unit, takeCaption: () -> String,
+             takeReply: () -> Quote? = { null }, editing: Boolean = false, above: (@Composable () -> Unit)? = null) {
     val c = container()
+    val colors = FamilyChatTheme.chatColors
+    val reply by rememberUpdatedState(takeReply)
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val preparing by c.preparing.collectAsStateWithLifecycle()
@@ -113,7 +127,8 @@ fun Composer(peerUserId: String, draft: String, onDraftChange: (String) -> Unit,
     fun sendAll(uris: List<Uri>, kindOf: (Uri) -> Pick) {
         if (uris.isEmpty()) return
         val text = caption()
-        uris.forEachIndexed { i, uri -> c.sendPicked(peerUserId, uri, kindOf(uri), if (i == 0) text else "") }
+        val answered = reply()
+        uris.forEachIndexed { i, uri -> c.sendPicked(peerUserId, uri, kindOf(uri), if (i == 0) text else "", replyTo = answered.takeIf { i == 0 }) }
     }
 
     val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { uris ->
@@ -124,7 +139,7 @@ fun Composer(peerUserId: String, draft: String, onDraftChange: (String) -> Unit,
         val file = capturePath?.let(::File)
         capturePath = null
         if (file != null) {
-            if (taken && file.length() > 0) c.sendPicked(peerUserId, Uri.fromFile(file), Pick.PHOTO, caption(), scratch = file) else file.delete()
+            if (taken && file.length() > 0) c.sendPicked(peerUserId, Uri.fromFile(file), Pick.PHOTO, caption(), scratch = file, replyTo = reply()) else file.delete()
         }
     }
     fun openCamera() {
@@ -140,6 +155,10 @@ fun Composer(peerUserId: String, draft: String, onDraftChange: (String) -> Unit,
     }
     val microphone = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         toast(if (granted) R.string.voice_hold_hint else R.string.mic_permission_denied)
+    }
+    fun takePhoto() {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) openCamera()
+        else cameraPermission.launch(Manifest.permission.CAMERA)
     }
     /** Starts recording; false (with the reason shown) if it could not start. */
     fun begin(): Boolean {
@@ -159,10 +178,11 @@ fun Composer(peerUserId: String, draft: String, onDraftChange: (String) -> Unit,
         c.voicePlayer.stop()
         recording = false; locked = false; paused = false; cancelArmed = false; heard = null
         // In the app's own scope: the note is sent even if the chat is closed the moment the finger lifts.
+        val answered = if (send) reply() else null
         c.scope.launch {
             if (!send) { c.voiceRecorder.cancel(); return@launch }
             val note = withContext(Dispatchers.IO) { c.voiceRecorder.stop() }
-            if (note != null) c.sendPrepared(peerUserId, note)
+            if (note != null) c.sendPrepared(peerUserId, note, replyTo = answered)
             else withContext(Dispatchers.Main) { toast(R.string.voice_too_short) }
         }
     }
@@ -183,34 +203,15 @@ fun Composer(peerUserId: String, draft: String, onDraftChange: (String) -> Unit,
                 LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 4.dp))
             }
         }
-        Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.Bottom) {
-            Box {
-                if (recording && locked) {
-                    IconButton(onClick = { finish(false) }, modifier = Modifier.size(52.dp)) {
-                        Icon(Icons.Filled.Delete, stringResource(R.string.recording_delete), tint = MaterialTheme.colorScheme.error)
-                    }
-                } else IconButton(onClick = { attachMenu = true }, enabled = !recording, modifier = Modifier.size(52.dp)) {
-                    Icon(Icons.Filled.AttachFile, stringResource(R.string.attach))
-                }
-                DropdownMenu(attachMenu, { attachMenu = false }) {
-                    DropdownMenuItem({ Text(stringResource(R.string.attach_gallery)) }, leadingIcon = { Icon(Icons.Filled.PhotoLibrary, null) }, onClick = {
-                        attachMenu = false
-                        gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
-                    })
-                    DropdownMenuItem({ Text(stringResource(R.string.attach_camera)) }, leadingIcon = { Icon(Icons.Filled.PhotoCamera, null) }, onClick = {
-                        attachMenu = false
-                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) openCamera()
-                        else cameraPermission.launch(Manifest.permission.CAMERA)
-                    })
-                    DropdownMenuItem({ Text(stringResource(R.string.attach_document)) }, leadingIcon = { Icon(Icons.Filled.Description, null) }, onClick = {
-                        attachMenu = false
-                        try { documents.launch(arrayOf("*/*")) } catch (e: ActivityNotFoundException) { toast(R.string.no_app_to_open) }
-                    })
+        Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp), verticalAlignment = Alignment.Bottom) {
+            if (recording && locked) {
+                IconButton(onClick = { finish(false) }, modifier = Modifier.size(52.dp)) {
+                    Icon(Icons.Filled.Delete, stringResource(R.string.recording_delete), tint = MaterialTheme.colorScheme.error)
                 }
             }
             Box(Modifier.weight(1f)) {
                 if (recording) {
-                    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.surfaceVariant).padding(horizontal = 16.dp),
+                    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).clip(RoundedCornerShape(24.dp)).background(colors.field).padding(horizontal = 16.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(10.dp).clip(CircleShape).background(if (paused) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.error))
                         Spacer(Modifier.width(8.dp))
@@ -242,8 +243,54 @@ fun Composer(peerUserId: String, draft: String, onDraftChange: (String) -> Unit,
                         }
                     }
                 } else {
-                    OutlinedTextField(draft, onDraftChange, Modifier.fillMaxWidth(), placeholder = { Text(stringResource(R.string.message_hint)) }, maxLines = 6,
-                        shape = RoundedCornerShape(24.dp), keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences))
+                    // The field one writes in: a pill on the chat's background, with what is being answered on top of it.
+                    val pill = RoundedCornerShape(26.dp)
+                    // The field keeps its own cursor. Words that change from outside (emptied after sending, filled in
+                    // for editing) are taken over with the cursor behind them.
+                    var field by remember { mutableStateOf(TextFieldValue(draft, TextRange(draft.length))) }
+                    if (field.text != draft) field = TextFieldValue(draft, TextRange(draft.length))
+                    val focus = remember { FocusRequester() }
+                    // Answering or editing: the keyboard comes up, as it does in WhatsApp.
+                    LaunchedEffect(above != null, editing) { if (above != null) focus.requestFocus() }
+                    Column(Modifier.fillMaxWidth().shadow(1.dp, pill).clip(pill).background(colors.field)) {
+                        if (above != null) Box(Modifier.padding(start = 6.dp, end = 6.dp, top = 6.dp)) { above() }
+                        Row(verticalAlignment = Alignment.Bottom) {
+                            BasicTextField(field, { val changed = it.text != field.text; field = it; if (changed) onDraftChange(it.text) }, Modifier.weight(1f).focusRequester(focus).padding(start = 18.dp, end = if (editing) 18.dp else 4.dp, top = 14.dp, bottom = 14.dp),
+                                textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface), maxLines = 6,
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                                decorationBox = { field ->
+                                    Box {
+                                        if (draft.isEmpty()) Text(stringResource(R.string.message_hint), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        field()
+                                    }
+                                })
+                            if (!editing) {
+                                Box {
+                                    IconButton(onClick = { attachMenu = true }, modifier = Modifier.size(52.dp)) {
+                                        Icon(Icons.Filled.AttachFile, stringResource(R.string.attach), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    DropdownMenu(attachMenu, { attachMenu = false }) {
+                                        DropdownMenuItem({ Text(stringResource(R.string.attach_gallery)) }, leadingIcon = { Icon(Icons.Filled.PhotoLibrary, null) }, onClick = {
+                                            attachMenu = false
+                                            gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                                        })
+                                        DropdownMenuItem({ Text(stringResource(R.string.attach_camera)) }, leadingIcon = { Icon(Icons.Filled.PhotoCamera, null) }, onClick = {
+                                            attachMenu = false
+                                            takePhoto()
+                                        })
+                                        DropdownMenuItem({ Text(stringResource(R.string.attach_document)) }, leadingIcon = { Icon(Icons.Filled.Description, null) }, onClick = {
+                                            attachMenu = false
+                                            try { documents.launch(arrayOf("*/*")) } catch (e: ActivityNotFoundException) { toast(R.string.no_app_to_open) }
+                                        })
+                                    }
+                                }
+                                if (draft.isEmpty()) IconButton(onClick = { takePhoto() }, modifier = Modifier.padding(end = 4.dp).size(52.dp)) {
+                                    Icon(Icons.Filled.PhotoCamera, stringResource(R.string.attach_camera), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
                 }
             }
             Spacer(Modifier.width(8.dp))
@@ -251,6 +298,10 @@ fun Composer(peerUserId: String, draft: String, onDraftChange: (String) -> Unit,
                 FilledIconButton(onClick = { finish(true) }, modifier = Modifier.size(52.dp),
                     colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.secondary, contentColor = MaterialTheme.colorScheme.onSecondary),
                 ) { Icon(Icons.AutoMirrored.Filled.Send, stringResource(R.string.recording_send)) }
+            } else if (editing) {
+                FilledIconButton(onClick = onSend, enabled = draft.isNotBlank(), modifier = Modifier.size(52.dp),
+                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.secondary, contentColor = MaterialTheme.colorScheme.onSecondary),
+                ) { Icon(Icons.Filled.Check, stringResource(R.string.edit_done)) }
             } else if (draft.isNotBlank() && !recording) {
                 FilledIconButton(onClick = onSend, modifier = Modifier.size(52.dp),
                     colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.secondary, contentColor = MaterialTheme.colorScheme.onSecondary),

@@ -1,5 +1,12 @@
 package app.familychat.android.ui.settings
 
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.TextButton
+import app.familychat.android.ui.theme.ThemeChoice
 import app.familychat.android.ui.common.container
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.semantics.Role
@@ -50,6 +57,31 @@ private fun Entry(title: String, value: String? = null, warn: Boolean = false, o
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 }
 
+private fun themeName(choice: ThemeChoice) = when (choice) {
+    ThemeChoice.DARK -> R.string.theme_dark
+    ThemeChoice.LIGHT -> R.string.theme_light
+    ThemeChoice.SYSTEM -> R.string.theme_system
+}
+
+/** Dark, light, or as the phone is set. The one that is tapped is taken at once. */
+@Composable
+fun ThemeDialog(choice: ThemeChoice, onPick: (ThemeChoice) -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.settings_theme)) },
+        text = {
+            Column(Modifier.selectableGroup()) {
+                ThemeChoice.entries.forEach { c ->
+                    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).selectable(c == choice, role = Role.RadioButton) { onPick(c); onDismiss() },
+                        verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(c == choice, onClick = null)
+                        Text(stringResource(themeName(c)), Modifier.padding(start = 16.dp), style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onDismiss) { Text(stringResource(R.string.cancel)) } })
+}
+
 @Composable
 fun SettingsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
@@ -57,6 +89,11 @@ fun SettingsScreen(onBack: () -> Unit) {
     LifecycleResumeEffect(Unit) { battery = batteryExempt(context); onPauseOrDispose { } }
     Scaffold(topBar = { BackTopBar(stringResource(R.string.settings_title), onBack) }) { pad ->
         Column(Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState())) {
+            val theme = container().theme
+            val look by theme.choice.collectAsStateWithLifecycle()
+            var askTheme by remember { mutableStateOf(false) }
+            Entry(stringResource(R.string.settings_theme), stringResource(themeName(look))) { askTheme = true }
+            if (askTheme) ThemeDialog(look, onPick = theme::set, onDismiss = { askTheme = false })
             Entry(stringResource(R.string.settings_notifications)) {
                 context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
             }

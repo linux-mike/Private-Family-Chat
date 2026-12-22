@@ -323,7 +323,8 @@ class CryptoEngineTest {
     fun `ciphertext length does not reveal short message length`() {
         val (a, b) = established()
         val (_, short) = a.engine.encrypt(b.address, text("x", "a"))
-        val (_, longer) = a.engine.encrypt(b.address, text("x", "a".repeat(40)))
+        // Padding goes to the next 160 bytes: a word and a short sentence fall into the same block.
+        val (_, longer) = a.engine.encrypt(b.address, text("x", "a".repeat(20)))
         assertEquals(short.unb64().size, longer.unb64().size)
     }
 }

@@ -93,6 +93,7 @@ val canSaveToGallery: Boolean get() = Build.VERSION.SDK_INT >= 29
 
 /** What the chat list and a notification say about a message: its text, or what kind of file it carries. */
 fun previewText(context: Context, m: ChatMessage): String {
+    if (m.deleted) return context.getString(if (m.outgoing) R.string.deleted_by_you else R.string.deleted_message)
     val att = m.attachment ?: return m.body.replace('\n', ' ')
     val caption = m.body.replace('\n', ' ').trim()
     return when (att.kind) {

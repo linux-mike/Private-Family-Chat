@@ -100,6 +100,12 @@ class MigrationTest {
             store.addDeliveries("m2", listOf("bob-id"))
             assertEquals(listOf(g.chatId, "bob-id"), store.chats().first().map { it.peerUserId })
             assertNull(store.messages("bob-id").first().first().senderUserId)
+            // and what can happen to a message afterwards (schema version 5): old messages have none of it, and can take it
+            val old = store.message("bob-id", false, "m1")!!
+            assertTrue(!old.forwarded && !old.deleted && !old.starred && old.editedAt == null && old.replyTo == null && old.reactions.isEmpty())
+            assertTrue(store.update("bob-id", false, "m1") { it.copy(starred = true, reactions = mapOf("me-id" to "👍")) })
+            assertEquals(mapOf("me-id" to "👍"), store.message("bob-id", false, "m1")!!.reactions)
+            assertEquals(listOf("m1"), store.starred().first().map { it.id })
         } finally {
             db.close()
         }

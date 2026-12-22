@@ -89,7 +89,7 @@ private fun ChatRow(chat: ChatSummary, selfId: String, names: Map<String, String
                     color = if (chat.unreadCount > 0) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (last != null && last.outgoing && last.kind == MsgKind.TEXT) {
+                if (last != null && last.outgoing && last.kind == MsgKind.TEXT && !last.deleted) {
                     StatusTick(last.status, onBubble = false, Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
                 }

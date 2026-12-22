@@ -59,7 +59,7 @@ private const val CALLS = 1
  */
 @Composable
 fun HomeScreen(isAdmin: Boolean, onOpenChat: (String) -> Unit, onNewChat: () -> Unit, onNewGroup: () -> Unit, onProfile: () -> Unit,
-               onInvite: () -> Unit, onSettings: () -> Unit, onNewCall: () -> Unit) {
+               onInvite: () -> Unit, onSettings: () -> Unit, onNewCall: () -> Unit, onStarred: () -> Unit = {}) {
     val c = container()
     val conn by c.connState.collectAsStateWithLifecycle()
     val chats by c.messages.chats().collectAsStateWithLifecycle(initialValue = null)
@@ -91,6 +91,7 @@ fun HomeScreen(isAdmin: Boolean, onOpenChat: (String) -> Unit, onNewChat: () -> 
                     IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, stringResource(R.string.menu)) }
                     DropdownMenu(menu, { menu = false }) {
                         DropdownMenuItem({ Text(stringResource(R.string.new_group)) }, { menu = false; onNewGroup() })
+                        DropdownMenuItem({ Text(stringResource(R.string.menu_starred)) }, { menu = false; onStarred() })
                         DropdownMenuItem({ Text(stringResource(R.string.menu_profile)) }, { menu = false; onProfile() })
                         if (isAdmin) DropdownMenuItem({ Text(stringResource(R.string.menu_invite)) }, { menu = false; onInvite() })
                         DropdownMenuItem({ Text(stringResource(R.string.menu_settings)) }, { menu = false; onSettings() })

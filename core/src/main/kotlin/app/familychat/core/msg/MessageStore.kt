@@ -11,6 +11,12 @@ interface MessageStore {
     suspend fun insert(m: ChatMessage): Boolean
     suspend fun outgoing(id: String): ChatMessage?
     suspend fun message(peerUserId: String, outgoing: Boolean, id: String): ChatMessage?
+    /** The message with this id in a chat, whoever wrote it. */
+    suspend fun find(peerUserId: String, id: String): ChatMessage? = message(peerUserId, true, id) ?: message(peerUserId, false, id)
+    /** Replaces one message with [change] of it (its chat, direction and id stay); false if there is no such message. */
+    suspend fun update(peerUserId: String, outgoing: Boolean, id: String, change: (ChatMessage) -> ChatMessage): Boolean
+    /** Removes one message from this phone; false if there was none. */
+    suspend fun delete(peerUserId: String, outgoing: Boolean, id: String): Boolean
     /** Replaces the text of one message; false if there is no such message. */
     suspend fun setBody(peerUserId: String, outgoing: Boolean, id: String, body: String): Boolean
     /** Replaces the attachment of one message with [change] of it; false if there is no such message or it has no attachment. */
@@ -19,9 +25,9 @@ interface MessageStore {
     suspend fun incompleteDownloads(): List<ChatMessage>
     /** Applies the status only if ticks move forward (see [outgoingStatusMayReplace]); true if it changed. */
     suspend fun setOutgoingStatus(id: String, status: MsgStatus): Boolean
-    /** Outgoing messages (texts and group changes) still PENDING, oldest first. */
+    /** Outgoing messages (texts, group changes, changes to messages) still PENDING, oldest first. */
     suspend fun pendingOutgoing(): List<ChatMessage>
-    /** Outgoing TEXT messages to this peer that are SENT but not yet confirmed delivered, oldest first. */
+    /** Outgoing messages to this peer (texts, changes to messages) that are SENT but not yet confirmed delivered, oldest first. */
     suspend fun sentUnconfirmed(peerUserId: String, limit: Int = 50): List<ChatMessage>
     /** Marks every unread incoming TEXT message of the chat as read and returns them with their senders. */
     suspend fun markIncomingRead(peerUserId: String): List<ReadMark>
@@ -52,7 +58,19 @@ class InMemoryMessageStore : MessageStore {
     private val receipts = LinkedHashMap<String, PendingReceipt>()
     private val deliveries = ArrayList<Delivery>()
 
-    suspend fun chat(peerUserId: String): List<ChatMessage> = lock.withLock { messages.filter { it.peerUserId == peerUserId } }
+    /** The chat as a screen shows it. */
+    suspend fun chat(peerUserId: String): List<ChatMessage> = lock.withLock { messages.filter { it.peerUserId == peerUserId && it.kind != MsgKind.CHANGE } }
+    /** Every row kept for a chat, also what is never shown. */
+    suspend fun everything(peerUserId: String): List<ChatMessage> = lock.withLock { messages.filter { it.peerUserId == peerUserId } }
+    override suspend fun update(peerUserId: String, outgoing: Boolean, id: String, change: (ChatMessage) -> ChatMessage): Boolean = lock.withLock {
+        val i = messages.indexOfFirst { it.id == id && it.peerUserId == peerUserId && it.outgoing == outgoing }
+        if (i < 0) false else { messages[i] = change(messages[i]).copy(id = id, peerUserId = peerUserId, outgoing = outgoing); true }
+    }
+    override suspend fun delete(peerUserId: String, outgoing: Boolean, id: String): Boolean = lock.withLock {
+        val gone = messages.removeAll { it.id == id && it.peerUserId == peerUserId && it.outgoing == outgoing }
+        if (gone && outgoing) deliveries.removeAll { it.messageId == id }
+        gone
+    }
 
     override suspend fun insert(m: ChatMessage): Boolean = lock.withLock {
         if (messages.any { it.id == m.id && it.peerUserId == m.peerUserId && it.outgoing == m.outgoing }) false
@@ -87,11 +105,11 @@ class InMemoryMessageStore : MessageStore {
     }
 
     override suspend fun pendingOutgoing(): List<ChatMessage> = lock.withLock {
-        messages.filter { it.outgoing && (it.kind == MsgKind.TEXT || it.kind == MsgKind.GROUP_NOTE) && it.status == MsgStatus.PENDING }
+        messages.filter { it.outgoing && (it.kind == MsgKind.TEXT || it.kind == MsgKind.GROUP_NOTE || it.kind == MsgKind.CHANGE) && it.status == MsgStatus.PENDING }
     }
 
     override suspend fun sentUnconfirmed(peerUserId: String, limit: Int): List<ChatMessage> = lock.withLock {
-        messages.filter { it.outgoing && it.kind == MsgKind.TEXT && it.peerUserId == peerUserId && it.status == MsgStatus.SENT }.takeLast(limit)
+        messages.filter { it.outgoing && (it.kind == MsgKind.TEXT || it.kind == MsgKind.CHANGE) && it.peerUserId == peerUserId && it.status == MsgStatus.SENT }.takeLast(limit)
     }
 
     override suspend fun markIncomingRead(peerUserId: String): List<ReadMark> = lock.withLock {

@@ -1,5 +1,7 @@
 package app.familychat.core.msg
 
+import app.familychat.protocol.Quote
+
 import app.familychat.protocol.Attachment
 import app.familychat.protocol.AttachmentKind
 import app.familychat.protocol.ReceiptKind
@@ -10,7 +12,11 @@ enum class MsgStatus { PENDING, SENT, DELIVERED, READ, FAILED, RECEIVED, RECEIVE
 /** GROUP_NOTE: a change to a group, shown as a line in its chat; the body is the change as JSON ([app.familychat.protocol.Content.GroupUpdate]). */
 /** [UNSUPPORTED]: something a newer version of the app sent that this one cannot show. */
 /** [CALL]: a call that took place or was missed; the body is a [app.familychat.core.call.CallRecord]. */
-enum class MsgKind { TEXT, UNDECRYPTABLE, SECURITY_CODE_CHANGED, GROUP_NOTE, UNSUPPORTED, CALL }
+/**
+ * [CHANGE]: a reaction, edit or deletion on its way to the other phones; the body is the change as JSON
+ * ([app.familychat.protocol.Content.Change]). Never shown, and removed once it has arrived.
+ */
+enum class MsgKind { TEXT, UNDECRYPTABLE, SECURITY_CODE_CHANGED, GROUP_NOTE, UNSUPPORTED, CALL, CHANGE }
 
 /** Where a file is on its way between this phone and the server. */
 enum class TransferState { NONE, IN_PROGRESS, DONE, FAILED }
@@ -79,7 +85,25 @@ data class ChatMessage(
     val attachment: MessageAttachment? = null,
     /** Who wrote it, for incoming messages in a group chat. Null in a one-to-one chat (it is the peer). */
     val senderUserId: String? = null,
+    /** The message this one answers. */
+    val replyTo: Quote? = null,
+    val forwarded: Boolean = false,
+    /** When its writer last changed the text; null if never. */
+    val editedAt: Long? = null,
+    /** Its writer deleted it for everyone: only the note that there was a message is left. */
+    val deleted: Boolean = false,
+    /** Starred on this phone (nobody else learns of it). */
+    val starred: Boolean = false,
+    /** Who reacted with what: user id → emoji. */
+    val reactions: Map<String, String> = emptyMap(),
 )
+
+/** Who wrote [this], seen from the phone of [selfUserId]. */
+fun ChatMessage.author(selfUserId: String): String = if (outgoing) selfUserId else senderUserId ?: peerUserId
+
+/** [this] as it is quoted above a reply to it. */
+fun ChatMessage.quote(selfUserId: String): Quote =
+    Quote(id, author(selfUserId), body.take(app.familychat.protocol.MAX_QUOTE_CHARS), attachment?.kind?.name)
 
 /** [since]: the group revision at which this person was (last) added. */
 data class GroupMember(val userId: String, val admin: Boolean = false, val since: Long = 0)
@@ -118,6 +142,8 @@ sealed interface EngineEvent {
     data class StatusChanged(val messageId: String, val status: MsgStatus) : EngineEvent
     /** The file of a message moved on: upload or download started, finished or failed. */
     data class AttachmentChanged(val peerUserId: String, val outgoing: Boolean, val messageId: String) : EngineEvent
+    /** A message was reacted to, edited, starred or deleted. [droppedFile]: a file on this phone that no message shows any more. */
+    data class MessageChanged(val peerUserId: String, val messageId: String, val droppedFile: String? = null) : EngineEvent
     data class TypingChanged(val peerUserId: String, val typing: Boolean) : EngineEvent
     /** A group was created, changed, or this phone learned of it. */
     data class GroupChanged(val groupId: String) : EngineEvent

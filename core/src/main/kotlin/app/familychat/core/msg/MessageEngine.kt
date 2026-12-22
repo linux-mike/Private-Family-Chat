@@ -25,6 +25,7 @@ import app.familychat.protocol.groupIdOf
 import app.familychat.protocol.isGroupChat
 import app.familychat.protocol.toJson
 import app.familychat.protocol.Content
+import app.familychat.protocol.Quote
 import app.familychat.protocol.ReceiptKind
 import app.familychat.protocol.RegisterRequest
 import app.familychat.protocol.RegisterResponse
@@ -58,6 +59,8 @@ private const val PREKEY_BATCH = 100
 private const val RESYNC_MIN_INTERVAL_MS = 60_000L
 private const val MAX_BODY_CHARS = 16_000
 private const val MAX_ID_CHARS = 64
+/** Sending takes a moment: a change made at the last second of its time still counts. */
+private const val CLOCK_SLACK_MS = 60_000L
 
 /** Generates this device's keys, registers with the invite, and returns the new account. */
 suspend fun registerAccount(api: ServerApi, signalStore: SignalProtocolStore, inviteCode: String, displayName: String): RegisterResponse =
@@ -191,9 +194,10 @@ class MessageEngine(
     }
 
     /** Stores the message first (so it survives anything), then sends it now or as soon as there is a connection. */
-    suspend fun sendText(peerUserId: String, body: String): ChatMessage {
+    suspend fun sendText(peerUserId: String, body: String, replyTo: Quote? = null, forwarded: Boolean = false): ChatMessage {
         require(body.isNotEmpty() && body.length <= MAX_BODY_CHARS) { "message must be 1 to $MAX_BODY_CHARS characters" }
-        val msg = ChatMessage(UUID.randomUUID().toString(), peerUserId, true, body, clock(), null, MsgStatus.PENDING)
+        val msg = ChatMessage(UUID.randomUUID().toString(), peerUserId, true, body, clock(), null, MsgStatus.PENDING,
+            replyTo = replyTo?.sanitized(), forwarded = forwarded)
         withContext(dispatcher) { queue(msg) }
         return msg
     }
@@ -202,11 +206,13 @@ class MessageEngine(
      * Sends [file] with an optional [caption]. The file must stay where it is: it is what the chat shows for this message.
      * Like [sendText], the message is stored first and goes out now or later.
      */
-    suspend fun sendAttachment(peerUserId: String, file: File, meta: OutgoingAttachment, caption: String = ""): ChatMessage {
+    suspend fun sendAttachment(peerUserId: String, file: File, meta: OutgoingAttachment, caption: String = "",
+                               replyTo: Quote? = null, forwarded: Boolean = false): ChatMessage {
         require(caption.length <= MAX_BODY_CHARS) { "caption must be at most $MAX_BODY_CHARS characters" }
         val attachment = MessageAttachment(meta.kind, meta.mime, meta.fileName, file.length(), meta.width, meta.height, meta.durationMs,
             meta.preview, localPath = file.absolutePath)
-        val msg = ChatMessage(UUID.randomUUID().toString(), peerUserId, true, caption, clock(), null, MsgStatus.PENDING, attachment = attachment)
+        val msg = ChatMessage(UUID.randomUUID().toString(), peerUserId, true, caption, clock(), null, MsgStatus.PENDING, attachment = attachment,
+            replyTo = replyTo?.sanitized(), forwarded = forwarded)
         withContext(dispatcher) { queue(msg) }
         return msg
     }
@@ -223,6 +229,79 @@ class MessageEngine(
         withContext(dispatcher) { queue(msg) }
         return msg
     }
+
+    // ---- what happens to a message afterwards ----
+
+    /** How long after sending its writer may still change a message, and delete it for everyone. */
+    @Volatile var editWindowMs: Long = 15 * 60_000L
+    @Volatile var deleteWindowMs: Long = 60 * 3600_000L
+    /**
+     * How much later than that a change may still reach the server: it may have waited on a phone without a
+     * connection. The time a phone writes into its own change is not believed beyond this.
+     */
+    @Volatile var lateArrivalMs: Long = 24 * 3600_000L
+
+    /** Puts this person's reaction on a message; an empty [emoji] takes it back. One reaction per person and message. */
+    suspend fun react(chatId: String, messageId: String, emoji: String) = withContext(dispatcher) {
+        require(emoji.length <= Content.Change.MAX_REACTION_CHARS) { "a reaction is one emoji" }
+        val m = checkNotNull(store.find(chatId, messageId)) { "no such message" }
+        check(m.kind == MsgKind.TEXT && !m.deleted) { "nothing to react to" }
+        val me = self.userId
+        store.update(chatId, m.outgoing, m.id) { it.copy(reactions = if (emoji.isEmpty()) it.reactions - me else it.reactions + (me to emoji)) }
+        _events.emit(EngineEvent.MessageChanged(chatId, messageId))
+        queueChange(chatId, messageId, Content.Change.REACT, emoji, clock())
+    }
+
+    /** Replaces the text of one of this person's own messages, while [editWindowMs] has not passed. */
+    suspend fun edit(chatId: String, messageId: String, body: String) = withContext(dispatcher) {
+        require(body.length <= MAX_BODY_CHARS) { "message must be at most $MAX_BODY_CHARS characters" }
+        val m = checkNotNull(store.message(chatId, true, messageId)) { "not a message of yours" }
+        require(body.isNotEmpty() || m.attachment != null) { "a message needs words" }
+        check(m.kind == MsgKind.TEXT && !m.deleted) { "nothing to edit" }
+        val at = clock()
+        check(at - m.sentAt <= editWindowMs) { "too late to edit" }
+        store.update(chatId, true, messageId) { it.copy(body = body, editedAt = at) }
+        _events.emit(EngineEvent.MessageChanged(chatId, messageId))
+        queueChange(chatId, messageId, Content.Change.EDIT, body, at)
+    }
+
+    /** Takes one of this person's own messages back on every phone, while [deleteWindowMs] has not passed. */
+    suspend fun deleteForEveryone(chatId: String, messageId: String) = withContext(dispatcher) {
+        val m = checkNotNull(store.message(chatId, true, messageId)) { "not a message of yours" }
+        check(m.kind == MsgKind.TEXT && !m.deleted) { "nothing to delete" }
+        val at = clock()
+        check(at - m.sentAt <= deleteWindowMs) { "too late to delete for everyone" }
+        store.update(chatId, true, messageId) { it.asDeleted() }
+        _events.emit(EngineEvent.MessageChanged(chatId, messageId, m.attachment?.localPath))
+        queueChange(chatId, messageId, Content.Change.DELETE, "", at)
+    }
+
+    /** Takes a message off this phone only. */
+    suspend fun deleteForMe(chatId: String, outgoing: Boolean, messageId: String) = withContext(dispatcher) {
+        val m = store.message(chatId, outgoing, messageId) ?: return@withContext
+        store.delete(chatId, outgoing, messageId)
+        _events.emit(EngineEvent.MessageChanged(chatId, messageId, m.attachment?.localPath))
+    }
+
+    /** Stars a message on this phone, or takes the star away. Nobody else learns of it. */
+    suspend fun star(chatId: String, outgoing: Boolean, messageId: String, starred: Boolean) = withContext(dispatcher) {
+        if (store.update(chatId, outgoing, messageId) { it.copy(starred = starred) }) _events.emit(EngineEvent.MessageChanged(chatId, messageId))
+    }
+
+    /**
+     * Sends a change to a message as it is, to the chat's other phones. Nothing is checked here and nothing changes
+     * on this phone: [react], [edit] and [deleteForEveryone] do that. Every receiving phone checks for itself.
+     */
+    suspend fun sendChange(chatId: String, messageId: String, kind: String, value: String, sentAt: Long = clock()) = withContext(dispatcher) {
+        queueChange(chatId, messageId, kind, value, sentAt)
+    }
+
+    private suspend fun queueChange(chatId: String, messageId: String, kind: String, value: String, at: Long) {
+        val c = Content.Change(UUID.randomUUID().toString(), messageId, kind, value, at, groupIdOf(chatId))
+        queue(ChatMessage(c.id, chatId, true, c.toJson(), at, null, MsgStatus.PENDING, MsgKind.CHANGE))
+    }
+
+    private fun ChatMessage.asDeleted() = copy(body = "", attachment = null, replyTo = null, reactions = emptyMap(), deleted = true, editedAt = null, starred = false)
 
     /** Fetches the file of a received message. Does nothing if it is already here or being fetched. */
     suspend fun download(peerUserId: String, messageId: String) = withContext(dispatcher) {
@@ -421,6 +500,8 @@ class MessageEngine(
 
     private suspend fun transmit(msg: ChatMessage, clientMsgId: String = msg.id) {
         if (connection.state.value != ConnState.CONNECTED) return
+        // Deleted before it went out: it is not sent at all any more (the deletion follows it, in case a copy got out).
+        if (msg.kind == MsgKind.TEXT && msg.deleted) { store.setOutgoingStatus(msg.id, MsgStatus.SENT); return }
         val attachment = msg.attachment
         if (attachment != null && attachment.toWire() == null) {
             // The file has to be on the server first. That can take minutes, so it runs on its own and never holds
@@ -460,6 +541,13 @@ class MessageEngine(
             else -> MsgStatus.SENT
         }
         if (store.setOutgoingStatus(messageId, status)) _events.emit(EngineEvent.StatusChanged(messageId, status))
+        if (status == MsgStatus.DELIVERED || status == MsgStatus.READ) arrived(messageId)
+    }
+
+    /** A change to a message has reached everyone it was for: what carried it is not needed any more. */
+    private suspend fun arrived(messageId: String) {
+        val m = store.outgoing(messageId) ?: return
+        if (m.kind == MsgKind.CHANGE) store.delete(m.peerUserId, true, messageId)
     }
 
     private suspend fun deliveryFailed(messageId: String, userId: String) {
@@ -468,8 +556,8 @@ class MessageEngine(
 
     /** What goes over the wire for a stored outgoing message. */
     private fun contentOf(msg: ChatMessage): Content =
-        if (msg.kind == MsgKind.GROUP_NOTE) contentFromJson(msg.body)
-        else Content.Text(msg.id, msg.body, msg.sentAt, msg.attachment?.toWire(), groupIdOf(msg.peerUserId))
+        if (msg.kind == MsgKind.GROUP_NOTE || msg.kind == MsgKind.CHANGE) contentFromJson(msg.body)
+        else Content.Text(msg.id, msg.body, msg.sentAt, msg.attachment?.toWire(), groupIdOf(msg.peerUserId), msg.replyTo, msg.forwarded)
 
     /** Sends one copy to [toUserId]: the peer, or one member of the group. */
     private suspend fun transmitNow(msg: ChatMessage, clientMsgId: String, toUserId: String) = sendLock.withLock {
@@ -497,8 +585,11 @@ class MessageEngine(
 
     // ---- files ----
 
-    private suspend fun changeAttachment(peerUserId: String, outgoing: Boolean, id: String, change: (MessageAttachment) -> MessageAttachment) {
-        if (store.updateAttachment(peerUserId, outgoing, id, change)) _events.emit(EngineEvent.AttachmentChanged(peerUserId, outgoing, id))
+    /** False if there is no such message with a file any more (it was deleted meanwhile). */
+    private suspend fun changeAttachment(peerUserId: String, outgoing: Boolean, id: String, change: (MessageAttachment) -> MessageAttachment): Boolean {
+        val changed = store.updateAttachment(peerUserId, outgoing, id, change)
+        if (changed) _events.emit(EngineEvent.AttachmentChanged(peerUserId, outgoing, id))
+        return changed
     }
 
     private fun startUpload(msg: ChatMessage) {
@@ -595,7 +686,8 @@ class MessageEngine(
                 // The name on disk is ours alone: nothing the sender wrote ever becomes part of a path.
                 val kept = File(mediaDir, UUID.randomUUID().toString() + extensionFor(wire.mime))
                 if (!opened.renameTo(kept)) { opened.copyTo(kept, overwrite = true) }
-                changeAttachment(peerUserId, false, messageId) { it.copy(localPath = kept.absolutePath, transfer = TransferState.DONE, failure = null) }
+                // Deleted while it was on its way: nothing points to the file, so it must not stay.
+                if (!changeAttachment(peerUserId, false, messageId) { it.copy(localPath = kept.absolutePath, transfer = TransferState.DONE, failure = null) }) kept.delete()
             } catch (e: AttachmentInvalidException) {
                 end(TransferState.FAILED, TransferFailure.INVALID); return
             } catch (e: MediaRejectedException) {
@@ -706,6 +798,7 @@ class MessageEngine(
                 when (val c = r.content) {
                     is Content.Text -> if (c.groupId == null) onText(peerId, peerId, c, d.serverTimestamp) else onGroupText(peerId, c, d.serverTimestamp)
                     is Content.Receipt -> onReceipt(peerId, c)
+                    is Content.Change -> onChange(peerId, c, d.serverTimestamp)
                     is Content.Resync -> onResync(peerId)
                     is Content.GroupUpdate -> onGroupUpdate(peerId, c, d.serverTimestamp)
                     is Content.Call -> calls?.onSignal(peerId, c, d.serverTimestamp, backlog)
@@ -803,6 +896,10 @@ class MessageEngine(
     /** [chatId] is the sender for a one-to-one message, or the group's chat. */
     private suspend fun onText(chatId: String, peerId: String, c: Content.Text, serverTimestamp: Long, announce: Boolean = true) {
         if (c.id.isEmpty() || c.id.length > MAX_ID_CHARS || c.body.length > MAX_BODY_CHARS) return
+        if (c.body.isEmpty() && c.attachment == null) {
+            // Nothing to show, and nothing the app could pass on or answer. Confirmed, so that it is not sent again.
+            store.enqueueReceipt(peerId, ReceiptKind.DELIVERED, listOf(c.id)); return
+        }
         // Everything about the file was written by the sender: take only what survives the checks.
         val wire = c.attachment?.sanitized()
         val attachment = wire?.let {
@@ -812,7 +909,8 @@ class MessageEngine(
         val kind = if (c.attachment != null && attachment == null && c.body.isEmpty()) MsgKind.UNDECRYPTABLE else MsgKind.TEXT
         val msg = ChatMessage(c.id, chatId, false, c.body, c.sentAt, serverTimestamp,
             if (kind == MsgKind.TEXT) MsgStatus.RECEIVED else MsgStatus.RECEIVED_READ, kind, attachment,
-            senderUserId = peerId.takeIf { chatId != peerId })
+            senderUserId = peerId.takeIf { chatId != peerId },
+            replyTo = c.replyTo?.sanitized()?.takeIf { kind == MsgKind.TEXT }?.let { checkedQuote(chatId, peerId, it) }, forwarded = c.forwarded)
         if (store.insert(msg)) {
             if (announce) _events.emit(EngineEvent.MessageReceived(msg))
             if (attachment != null && autoDownload(attachment)) startDownload(chatId, c.id)   // never in the way of the next message
@@ -820,6 +918,18 @@ class MessageEngine(
         // Confirm delivery even for a duplicate: the first confirmation may be what got lost.
         store.enqueueReceipt(peerId, ReceiptKind.DELIVERED, listOf(c.id))
         if (chatId == peerId) onTyping(peerId, false)
+    }
+
+    /**
+     * What a reply says it answers, as far as this phone can vouch for it. The sender wrote the quote: if the
+     * message is here, its writer and words are taken from it instead; if it is not, the quote stands only for
+     * someone who is in this chat.
+     */
+    private suspend fun checkedQuote(chatId: String, peerId: String, q: Quote): Quote? {
+        val known = store.find(chatId, q.id)?.takeIf { it.kind == MsgKind.TEXT }
+        if (known != null) return known.quote(self.userId)
+        val inChat = groupIdOf(chatId)?.let { groups.group(it)?.has(q.sender) == true } ?: (q.sender == peerId || q.sender == self.userId)
+        return q.takeIf { inChat }
     }
 
     private suspend fun onReceipt(peerId: String, c: Content.Receipt) {
@@ -833,7 +943,48 @@ class MessageEngine(
             }
             if (m.peerUserId != peerId) continue   // a receipt only counts from the person the message went to
             if (store.setOutgoingStatus(id, status)) _events.emit(EngineEvent.StatusChanged(id, status))
+            arrived(id)
         }
+    }
+
+    /**
+     * Someone reacted to a message, or says that a message was edited or deleted. Anyone in the chat may react;
+     * only its writer may change or delete a message, and only for as long as the app lets them.
+     */
+    private suspend fun onChange(senderId: String, raw: Content.Change, serverTimestamp: Long) {
+        // Confirm receipt whatever comes of it: the sender's phone then stops repeating it.
+        if (raw.id.isNotEmpty() && raw.id.length <= MAX_ID_CHARS) store.enqueueReceipt(senderId, ReceiptKind.DELIVERED, listOf(raw.id))
+        val c = raw.sanitized() ?: return
+        val groupId = c.groupId
+        val chatId = if (groupId == null) senderId else {
+            val g = groups.group(groupId) ?: return
+            if (!g.has(self.userId) || !g.has(senderId)) return
+            g.chatId
+        }
+        val m = store.find(chatId, c.messageId) ?: return
+        if (m.kind != MsgKind.TEXT || m.deleted) return
+        val byWriter = m.author(self.userId) == senderId
+        // The time in the change was written by the sender's phone. What the server saw cannot be made up: a change
+        // may reach it late (it may have waited for a connection), but not later than [lateArrivalMs].
+        val arrivedAfter = serverTimestamp - (m.serverTimestamp ?: m.sentAt)
+        var dropped: String? = null
+        when (c.kind) {
+            Content.Change.REACT ->
+                store.update(chatId, m.outgoing, m.id) { it.copy(reactions = if (c.value.isEmpty()) it.reactions - senderId else it.reactions + (senderId to c.value)) }
+            Content.Change.EDIT -> {
+                if (!byWriter || c.value.length > MAX_BODY_CHARS || (c.value.isEmpty() && m.attachment == null)) return
+                if (c.sentAt - m.sentAt > editWindowMs + CLOCK_SLACK_MS || c.sentAt <= (m.editedAt ?: Long.MIN_VALUE)) return
+                if (arrivedAfter > editWindowMs + lateArrivalMs) return
+                store.update(chatId, m.outgoing, m.id) { it.copy(body = c.value, editedAt = c.sentAt) }
+            }
+            Content.Change.DELETE -> {
+                if (!byWriter || c.sentAt - m.sentAt > deleteWindowMs + CLOCK_SLACK_MS || arrivedAfter > deleteWindowMs + lateArrivalMs) return
+                dropped = m.attachment?.localPath
+                store.update(chatId, m.outgoing, m.id) { it.asDeleted() }
+            }
+            else -> return
+        }
+        _events.emit(EngineEvent.MessageChanged(chatId, m.id, dropped))
     }
 
     /**

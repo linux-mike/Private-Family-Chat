@@ -1,5 +1,9 @@
 package app.familychat.android
 
+import android.graphics.Color as AndroidColor
+import androidx.activity.SystemBarStyle
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.DisposableEffect
 import app.familychat.android.call.CallActivity
 import app.familychat.core.call.CallPhase
 import app.familychat.protocol.groupChatId
@@ -59,7 +63,15 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) read(intent)
         val container = (application as FamilyChatApp).container
         setContent {
-            FamilyChatTheme {
+            val look by container.theme.choice.collectAsStateWithLifecycle()
+            val dark = look.dark(isSystemInDarkTheme())
+            // The clock and the icons at the screen's edges follow the app's look, not the phone's.
+            DisposableEffect(dark) {
+                enableEdgeToEdge(SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT) { dark },
+                    SystemBarStyle.auto(AndroidColor.argb(0xe6, 0xff, 0xff, 0xff), AndroidColor.argb(0x80, 0x1b, 0x1b, 0x1b)) { dark })
+                onDispose { }
+            }
+            FamilyChatTheme(darkTheme = dark) {
                 val session by container.session.collectAsStateWithLifecycle()
                 var showSetup by rememberSaveable { mutableStateOf(false) }
                 when (val s = session) {
@@ -128,13 +140,13 @@ private fun MainNav(account: AccountEntity, chatToOpen: String?, onChatOpened: (
         composable("chats") {
             HomeScreen(account.isAdmin, onOpenChat = ::openChat, onNewChat = { nav.navigate("members") }, onNewGroup = { nav.navigate("newgroup") },
                 onProfile = { nav.navigate("profile") }, onInvite = { nav.navigate("invite") }, onSettings = { nav.navigate("settings") },
-                onNewCall = { nav.navigate("newcall") })
+                onNewCall = { nav.navigate("newcall") }, onStarred = { nav.navigate("starred") })
         }
         composable("chat/{id}") { entry ->
             val id = entry.arguments?.getString("id").orEmpty()
             val groupId = groupIdOf(id)
             ChatScreen(id, onBack = back, onContact = { nav.navigate(if (groupId != null) "group/$groupId" else "contact/$id") },
-                onMedia = { media(id) }, onView = { view(id, it) })
+                onMedia = { media(id) }, onView = { view(id, it) }, onOpenChat = ::openChat)
         }
         composable("members") { MembersScreen(onBack = back, onPick = ::openChat, onNewGroup = { nav.navigate("newgroup") }) }
         composable("newgroup") { NewGroupScreen(onBack = back, onCreated = ::openChat) }
@@ -157,6 +169,14 @@ private fun MainNav(account: AccountEntity, chatToOpen: String?, onChatOpened: (
                 entry.arguments?.getString("message").orEmpty(), onBack = back)
         }
         composable("newcall") { app.familychat.android.ui.calls.NewCallScreen(onBack = back) }
+        composable("starred") {
+            val c = app.familychat.android.ui.common.container()
+            // back from the chat leads to this list again
+            app.familychat.android.ui.starred.StarredScreen(onBack = back) { chatId, messageId ->
+                c.focus.value = chatId to messageId
+                nav.navigate("chat/${Uri.encode(chatId)}") { launchSingleTop = true }
+            }
+        }
         composable("profile") { ProfileScreen(account, onBack = back) }
         composable("invite") { InviteScreen(onBack = back) }
         composable("settings") { SettingsScreen(onBack = back) }

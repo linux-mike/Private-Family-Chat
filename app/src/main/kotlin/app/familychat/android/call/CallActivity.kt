@@ -46,7 +46,8 @@ class CallActivity : ComponentActivity() {
         else @Suppress("DEPRECATION") window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setContent {
-            FamilyChatTheme {
+            val look by (application as FamilyChatApp).container.theme.choice.collectAsStateWithLifecycle()
+            FamilyChatTheme(darkTheme = look.dark(androidx.compose.foundation.isSystemInDarkTheme())) {
                 val state by calls.state.collectAsStateWithLifecycle()
                 CallScreen(state, calls, starting = starting.value,
                     onAccept = ::accept,

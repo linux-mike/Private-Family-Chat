@@ -16,6 +16,8 @@ import app.familychat.protocol.WireJson
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
+import app.familychat.protocol.Quote
 import kotlinx.serialization.builtins.serializer
 import java.util.UUID
 
@@ -55,6 +57,16 @@ class RoomMessageStore(db: AppDb) : MessageStore {
 
     override suspend fun updateAttachment(peerUserId: String, outgoing: Boolean, id: String, change: (MessageAttachment) -> MessageAttachment): Boolean =
         dao.change(peerUserId, outgoing, id) { row -> row.attachment()?.let { row.with(change(it)) } }
+
+    override suspend fun update(peerUserId: String, outgoing: Boolean, id: String, change: (ChatMessage) -> ChatMessage): Boolean =
+        dao.change(peerUserId, outgoing, id) { row ->
+            change(row.toChatMessage()).copy(id = id, peerUserId = peerUserId, outgoing = outgoing).toEntity().copy(localOrder = row.localOrder)
+        }
+
+    override suspend fun delete(peerUserId: String, outgoing: Boolean, id: String): Boolean = dao.deleteMessage(peerUserId, outgoing, id)
+
+    /** Starred messages of every chat, newest first. */
+    fun starred(): Flow<List<ChatMessage>> = dao.starredFlow().map { list -> list.map { it.toChatMessage() } }
 
     override suspend fun incompleteDownloads(): List<ChatMessage> = dao.incompleteDownloads().map { it.toChatMessage() }
 
@@ -136,7 +148,11 @@ class RoomMessageStore(db: AppDb) : MessageStore {
 }
 
 internal fun ChatMessage.toEntity(): MessageEntity =
-    MessageEntity(id, peerUserId, outgoing, body, sentAt, serverTimestamp, status.name, kind.name, sender = senderUserId).with(attachment)
+    MessageEntity(id, peerUserId, outgoing, body, sentAt, serverTimestamp, status.name, kind.name, sender = senderUserId,
+        replyTo = replyTo?.let { WireJson.encodeToString(Quote.serializer(), it) }, forwarded = forwarded, editedAt = editedAt, deleted = deleted,
+        starred = starred, reactions = reactions.takeIf { it.isNotEmpty() }?.let { WireJson.encodeToString(REACTIONS, it) }).with(attachment)
+
+private val REACTIONS = MapSerializer(String.serializer(), String.serializer())
 
 /** A copy with the attachment columns set from [a] (all null for no attachment). */
 internal fun MessageEntity.with(a: MessageAttachment?): MessageEntity = copy(
@@ -157,4 +173,8 @@ internal fun MessageEntity.attachment(): MessageAttachment? {
 }
 
 internal fun MessageEntity.toChatMessage() =
-    ChatMessage(id, peerUserId, outgoing, body, sentAt, serverTimestamp, MsgStatus.valueOf(status), MsgKind.valueOf(kind), attachment(), sender)
+    ChatMessage(id, peerUserId, outgoing, body, sentAt, serverTimestamp, MsgStatus.valueOf(status), MsgKind.valueOf(kind), attachment(), sender,
+        // what cannot be read (written by a later version of the app) counts as not there
+        replyTo = replyTo?.let { runCatching { WireJson.decodeFromString(Quote.serializer(), it) }.getOrNull() }, forwarded = forwarded,
+        editedAt = editedAt, deleted = deleted, starred = starred,
+        reactions = reactions?.let { runCatching { WireJson.decodeFromString(REACTIONS, it) }.getOrNull() } ?: emptyMap())

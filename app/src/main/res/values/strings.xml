@@ -266,6 +266,10 @@
     <string name="channel_calls_incoming">Incoming calls</string>
     <string name="channel_calls_ongoing">Ongoing call</string>
     <string name="channel_calls_missed">Missed calls</string>
+    <string name="settings_theme">Theme</string>
+    <string name="theme_dark">Dark</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_system">Same as the phone</string>
     <string name="settings_relay">Protect IP address in calls</string>
     <string name="settings_relay_body">Calls go through the Family Chat server, so the person you call can\'t see your network address. Sound and picture stay end-to-end encrypted. Call quality may be a little lower.</string>
     <string name="update_available">Update available</string>
@@ -316,4 +320,46 @@
     <string name="call_group_video">Group video call</string>
     <string name="call_group_join_voice">Join the voice call</string>
     <string name="call_group_join_video">Join the video call</string>
+
+    <!-- What happens to a message afterwards -->
+    <string name="deleted_message">This message was deleted</string>
+    <string name="deleted_by_you">You deleted this message</string>
+    <string name="edited">Edited</string>
+    <string name="forwarded">Forwarded</string>
+    <string name="starred">Starred</string>
+    <plurals name="reactions_count">
+        <item quantity="one">%1$d reaction</item>
+        <item quantity="other">%1$d reactions</item>
+    </plurals>
+    <string name="reactions_title">Reactions</string>
+    <string name="reaction_remove_hint">Tap to remove</string>
+    <string name="reaction_more">More reactions</string>
+    <string name="react_with">React with %1$s</string>
+    <string name="action_reply">Reply</string>
+    <string name="action_star">Star</string>
+    <string name="action_unstar">Remove star</string>
+    <string name="action_forward">Forward</string>
+    <string name="action_edit">Edit</string>
+    <string name="action_close_selection">Clear selection</string>
+    <string name="selected_count">%1$d selected</string>
+    <string name="reply_swipe_hint">Reply</string>
+    <string name="editing_message">Edit message</string>
+    <string name="edit_done">Save changes</string>
+    <plurals name="delete_messages_title">
+        <item quantity="one">Delete message?</item>
+        <item quantity="other">Delete %1$d messages?</item>
+    </plurals>
+    <string name="delete_for_everyone">Delete for everyone</string>
+    <string name="delete_for_me">Delete for me</string>
+    <string name="forward_to">Forward to…</string>
+    <string name="forward_limit">You can forward to up to %1$d chats at once</string>
+    <string name="forward_none">No chats to forward to yet</string>
+    <string name="forward_skipped">Some messages could not be forwarded: their files are not on this phone yet</string>
+    <string name="too_late_to_change">This message can no longer be changed</string>
+    <string name="original_not_found">The original message is no longer on this phone</string>
+    <string name="menu_starred">Starred messages</string>
+    <string name="starred_empty_title">No starred messages</string>
+    <string name="starred_empty_body">Press and hold a message and tap the star to find it again here.</string>
+    <string name="scroll_to_newest">Go to the newest message</string>
+    <string name="chat_encrypted_notice">Messages and calls are end-to-end encrypted. Only the people in this chat can read or hear them.</string>
 </resources>

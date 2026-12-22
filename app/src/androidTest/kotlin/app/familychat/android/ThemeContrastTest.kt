@@ -87,6 +87,18 @@ class ThemeContrastTest {
         // links inside an incoming bubble use the primary colour
         assertText("$n primary on incoming", s.primary, c.incomingBubble)
         assertText("$n onSurfaceVariant on incoming", s.onSurfaceVariant, c.incomingBubble)
+        // the chat's own background: bubbles, date lines and the writing field sit on it
+        assertGraphic("$n outgoing bubble on chat background", c.outgoingBubble, c.chatBackground)
+        assertText("$n notice text", s.onSurfaceVariant, c.notice)
+        assertText("$n text on chat background", s.onSurfaceVariant, c.chatBackground)
+        // what a reply quotes, inside either bubble
+        assertText("$n quoted name on outgoing", c.quoteAccentOnOutgoing, c.quoteOnOutgoing)
+        assertText("$n quoted text on outgoing", c.onOutgoingBubble, c.quoteOnOutgoing)
+        assertText("$n quoted name on incoming", s.primary, c.quoteOnIncoming)
+        assertText("$n quoted text on incoming", s.onSurfaceVariant, c.quoteOnIncoming)
+        assertText("$n reaction count", s.onSurfaceVariant, c.reactionChip)
+        assertText("$n writing field", s.onSurface, c.field)
+        assertText("$n writing field hint", s.onSurfaceVariant, c.field)
     }
 
     @Test fun lightSchemeMeetsAA() = checkScheme("light", LightColors)

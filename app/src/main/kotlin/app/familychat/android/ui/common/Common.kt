@@ -2,6 +2,8 @@
 
 package app.familychat.android.ui.common
 
+import androidx.compose.material3.TopAppBarColors
+import app.familychat.android.ui.theme.brandBar
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -82,12 +84,11 @@ fun BackTopBar(title: String, onBack: () -> Unit, actions: @Composable () -> Uni
 }
 
 @Composable
-fun brandBarColors() = TopAppBarDefaults.topAppBarColors(
-    containerColor = MaterialTheme.colorScheme.primary,
-    titleContentColor = MaterialTheme.colorScheme.onPrimary,
-    navigationIconContentColor = MaterialTheme.colorScheme.onPrimary,
-    actionIconContentColor = MaterialTheme.colorScheme.onPrimary,
-)
+fun brandBarColors(): TopAppBarColors {
+    val (bar, onBar) = MaterialTheme.colorScheme.brandBar()
+    return TopAppBarDefaults.topAppBarColors(containerColor = bar, scrolledContainerColor = bar,
+        titleContentColor = onBar, navigationIconContentColor = onBar, actionIconContentColor = onBar)
+}
 
 @Composable
 fun rememberQr(content: String, latin1: Boolean = false): ImageBitmap = remember(content) {

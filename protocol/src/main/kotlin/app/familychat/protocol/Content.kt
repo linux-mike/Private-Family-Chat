@@ -59,6 +59,20 @@ data class Attachment(
     }
 }
 
+/** How much of a message is quoted above a reply to it. */
+const val MAX_QUOTE_CHARS = 280
+
+/**
+ * What a reply answers: enough to show it above the reply, also when the original is not on the phone (any more).
+ * [sender] is the user id of who wrote the original; [media] the kind of file it carried (an [AttachmentKind] name), if any.
+ */
+@Serializable data class Quote(val id: String, val sender: String, val text: String = "", val media: String? = null) {
+    fun sanitized(): Quote? {
+        if (id.isEmpty() || id.length > 64 || sender.isEmpty() || sender.length > 64) return null
+        return copy(text = text.take(MAX_QUOTE_CHARS), media = media?.takeIf { it.length <= 24 })
+    }
+}
+
 /** [since]: the group revision at which this person was (last) added. A leave only counts for that membership. */
 @Serializable data class GroupMemberWire(val userId: String, val admin: Boolean = false, val since: Long = 0)
 
@@ -83,7 +97,41 @@ sealed interface Content {
     @Serializable @SerialName("text")
     data class Text(val id: String, val body: String, val sentAt: Long, val attachment: Attachment? = null,
                     /** Set when the message belongs to a group chat. */
-                    val groupId: String? = null) : Content
+                    val groupId: String? = null,
+                    /** The message this one answers. Older apps do not know it and show a plain message. */
+                    val replyTo: Quote? = null,
+                    /** Passed on from another chat, not written by the sender. */
+                    val forwarded: Boolean = false) : Content
+
+    /**
+     * Something happens to a message that was sent before: someone reacts to it ([value] is the emoji, empty takes
+     * the reaction back), its writer edits it ([value] is the new text) or deletes it for everyone.
+     * [kind] is a word, not a fixed list, so that a later version can add kinds: see [sanitized].
+     */
+    @Serializable @SerialName("change")
+    data class Change(val id: String, val messageId: String, val kind: String, val value: String = "", val sentAt: Long,
+                      /** Set when the message belongs to a group chat. */
+                      val groupId: String? = null) : Content {
+        /** This change as far as it can be trusted, or null if it says nothing this version understands. */
+        fun sanitized(): Change? {
+            if (id.isEmpty() || id.length > 64 || messageId.isEmpty() || messageId.length > 64) return null
+            if (groupId != null && !GROUP.matches(groupId)) return null
+            return when (kind) {
+                REACT -> takeIf { value.length <= MAX_REACTION_CHARS }
+                EDIT -> this
+                DELETE -> copy(value = "")
+                else -> null
+            }
+        }
+        companion object {
+            const val REACT = "react"
+            const val EDIT = "edit"
+            const val DELETE = "delete"
+            /** One emoji; some are many characters long (a family of four, a flag). */
+            const val MAX_REACTION_CHARS = 32
+            private val GROUP = Regex("[0-9a-fA-F-]{36}")
+        }
+    }
 
     /**
      * The whole state of a group after a change, and what the change was. Sent to every old and new member.

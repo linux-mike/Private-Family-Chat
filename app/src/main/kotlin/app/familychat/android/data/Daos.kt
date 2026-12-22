@@ -141,6 +141,24 @@ abstract class MessageDao {
     @Update
     protected abstract suspend fun updateRow(message: MessageEntity)
 
+    @Query("DELETE FROM messages WHERE peerUserId = :peerUserId AND outgoing = :outgoing AND id = :id")
+    protected abstract suspend fun deleteRow(peerUserId: String, outgoing: Boolean, id: String): Int
+
+    @Query("DELETE FROM deliveries WHERE messageId = :messageId")
+    protected abstract suspend fun deleteDeliveriesOf(messageId: String)
+
+    /** Removes one message, and for a sent one the record of whom it reached; false if there was none. */
+    @Transaction
+    open suspend fun deleteMessage(peerUserId: String, outgoing: Boolean, id: String): Boolean {
+        if (deleteRow(peerUserId, outgoing, id) == 0) return false
+        if (outgoing) deleteDeliveriesOf(id)
+        return true
+    }
+
+    /** Starred messages of every chat, newest first. */
+    @Query("SELECT * FROM messages WHERE starred = 1 AND kind = 'TEXT' ORDER BY localOrder DESC")
+    abstract fun starredFlow(): Flow<List<MessageEntity>>
+
     /** Rewrites one message's row with [change] of it; false if there is no such message or [change] returns null. */
     @Transaction
     open suspend fun change(peerUserId: String, outgoing: Boolean, id: String, change: (MessageEntity) -> MessageEntity?): Boolean {
@@ -173,12 +191,12 @@ abstract class MessageDao {
         return setStatus(current.peerUserId, true, id, status) > 0
     }
 
-    @Query("SELECT * FROM messages WHERE outgoing = 1 AND kind IN ('TEXT', 'GROUP_NOTE') AND status = 'PENDING' ORDER BY localOrder")
+    @Query("SELECT * FROM messages WHERE outgoing = 1 AND kind IN ('TEXT', 'GROUP_NOTE', 'CHANGE') AND status = 'PENDING' ORDER BY localOrder")
     abstract suspend fun pendingOutgoing(): List<MessageEntity>
 
     /** The newest [limit] matching messages, newest first. */
     @Query(
-        "SELECT * FROM messages WHERE peerUserId = :peerUserId AND outgoing = 1 AND kind = 'TEXT' AND status = 'SENT' " +
+        "SELECT * FROM messages WHERE peerUserId = :peerUserId AND outgoing = 1 AND kind IN ('TEXT', 'CHANGE') AND status = 'SENT' " +
             "ORDER BY localOrder DESC LIMIT :limit",
     )
     abstract suspend fun sentUnconfirmedNewestFirst(peerUserId: String, limit: Int): List<MessageEntity>
@@ -252,7 +270,8 @@ abstract class MessageDao {
     @Query("DELETE FROM messages WHERE peerUserId = :peerUserId AND outgoing = 0 AND (sender IS NULL OR sender NOT IN (:senders))")
     abstract suspend fun dropIncomingNotFrom(peerUserId: String, senders: List<String>)
 
-    @Query("SELECT * FROM messages WHERE peerUserId = :peerUserId ORDER BY localOrder")
+    // What carries a reaction, an edit or a deletion to the other phones (kind CHANGE) is never shown.
+    @Query("SELECT * FROM messages WHERE peerUserId = :peerUserId AND kind != 'CHANGE' ORDER BY localOrder")
     abstract fun messagesFlow(peerUserId: String): Flow<List<MessageEntity>>
 
     @Query("SELECT * FROM messages WHERE kind = 'CALL' ORDER BY localOrder DESC LIMIT 300")
@@ -266,7 +285,7 @@ abstract class MessageDao {
             "FROM messages m LEFT JOIN contacts c ON c.userId = m.peerUserId " +
             "LEFT JOIN chat_groups g ON m.peerUserId = 'g:' || g.id " +
             "LEFT JOIN contacts s ON s.userId = m.sender " +
-            "WHERE m.localOrder = (SELECT MAX(x.localOrder) FROM messages x WHERE x.peerUserId = m.peerUserId) " +
+            "WHERE m.localOrder = (SELECT MAX(x.localOrder) FROM messages x WHERE x.peerUserId = m.peerUserId AND x.kind != 'CHANGE') " +
             // a chat whose group has not been announced to this phone yet stays out of sight
             "AND (m.peerUserId NOT LIKE 'g:%' OR g.id IS NOT NULL) " +
             "ORDER BY m.localOrder DESC",

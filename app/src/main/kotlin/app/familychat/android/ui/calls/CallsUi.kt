@@ -108,8 +108,8 @@ fun CallLine(m: ChatMessage, onCall: (video: Boolean) -> Unit) {
     val r = remember(m.body) { CallRecord.parse(m.body) } ?: return
     val wasMissed = missed(r, m.outgoing)
     Box(Modifier.fillMaxWidth().padding(vertical = 3.dp), contentAlignment = if (m.outgoing) Alignment.CenterEnd else Alignment.CenterStart) {
-        Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.widthIn(max = 300.dp).clip(RoundedCornerShape(14.dp))
+        Surface(color = app.familychat.android.ui.theme.FamilyChatTheme.chatColors.incomingBubble, shape = RoundedCornerShape(18.dp), shadowElevation = 1.dp,
+            modifier = Modifier.widthIn(max = 300.dp).clip(RoundedCornerShape(18.dp))
                 .clickable(onClickLabel = stringResource(R.string.call_again), role = Role.Button) { onCall(r.video) }) {
             Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(40.dp).clip(CircleShape).background(if (wasMissed) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {

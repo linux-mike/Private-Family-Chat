@@ -145,10 +145,12 @@ private suspend fun run(stateFile: File, echo: Boolean) {
                         MsgKind.CALL -> Unit
                         MsgKind.SECURITY_CODE_CHANGED -> println("[${name(m.peerUserId)}] (security code changed)")
                         MsgKind.GROUP_NOTE -> println("  (a group changed)")
+                        MsgKind.CHANGE -> Unit   // never handed out as a message
                     }
                 }
                 is EngineEvent.StatusChanged -> println("  status ${e.messageId.take(8)} -> ${e.status}")
                 is EngineEvent.AttachmentChanged -> Unit
+                is EngineEvent.MessageChanged -> println("  message ${e.messageId.take(8)} was edited, deleted or reacted to")
                 is EngineEvent.TypingChanged -> if (e.typing) println("  ${name(e.peerUserId)} is typing…")
                 is EngineEvent.GroupChanged -> {
                     val all = groups.groups().map { it.saved() }

@@ -31,7 +31,12 @@ class Notifier(private val context: Context, private val container: AppContainer
 
     private fun id(peerUserId: String) = 1000 + (peerUserId.hashCode() and 0x0FFFFFFF)
 
-    suspend fun show(peerUserId: String) {
+    /** Brings a notification that is up for this chat in line with the chat (a message was deleted or edited), without sounding again. */
+    suspend fun refresh(peerUserId: String) {
+        if (nm.activeNotifications.any { it.id == id(peerUserId) }) show(peerUserId, alert = false)
+    }
+
+    suspend fun show(peerUserId: String, alert: Boolean = true) {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         val unread = container.messages.messages(peerUserId).first()
             .filter { !it.outgoing && it.kind == MsgKind.TEXT && it.status == MsgStatus.RECEIVED }.takeLast(8)
@@ -71,6 +76,7 @@ class Notifier(private val context: Context, private val container: AppContainer
             .setColor(ContextCompat.getColor(context, R.color.royal_blue))
             .setStyle(style)
             .setContentIntent(open).setAutoCancel(true)
+            .setOnlyAlertOnce(!alert).setSilent(!alert)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setGroup(GROUP)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)

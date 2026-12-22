@@ -120,28 +120,55 @@ data class ChatColors(
     val unreadBadge: Color,
     /** The unread count on the badge — dark, because white on orange is unreadable. */
     val onUnreadBadge: Color,
+    /** What a chat lies on: a quiet tone of its own, so that the bubbles (and the white ones too) stand out. */
+    val chatBackground: Color,
+    /** Date lines and notes in the middle of a chat. Text on it: `onSurfaceVariant`. */
+    val notice: Color,
+    /** The quoted message inside an outgoing bubble; its text is [onOutgoingBubble], the name [quoteAccentOnOutgoing]. */
+    val quoteOnOutgoing: Color,
+    val quoteAccentOnOutgoing: Color,
+    /** The quoted message inside an incoming bubble; its text is `onSurfaceVariant`, the name `primary`. */
+    val quoteOnIncoming: Color,
+    /** The small pill of reactions under a bubble. */
+    val reactionChip: Color,
+    /** The field one writes in. */
+    val field: Color,
 )
 
 val LightChatColors = ChatColors(
     outgoingBubble = RoyalBlue,
     onOutgoingBubble = Color.White,            // 6.7:1
-    incomingBubble = Color(0xFFE8E7EF),
-    onIncomingBubble = Color(0xFF1A1B21),      // 14:1
+    incomingBubble = Color.White,
+    onIncomingBubble = Color(0xFF1A1B21),      // 17:1
     readTick = OrangeOnBlue,                   // 3.8:1 on the bubble
     tick = Color(0xFFD6DEF8),                  // 5.0:1 on the bubble
     unreadBadge = Orange,
     onUnreadBadge = OnOrange,                  // 7.2:1
+    chatBackground = Color(0xFFECEFF8),        // the blue bubble on it: 5.9:1
+    notice = Color.White,
+    quoteOnOutgoing = Color(0xFF1B3F9F),       // white 9.3:1, the orange name 5.2:1
+    quoteAccentOnOutgoing = OrangeOnBlue,
+    quoteOnIncoming = Color(0xFFF0F2F9),       // blue name 6.0:1, grey text 8.4:1
+    reactionChip = Color.White,
+    field = Color.White,
 )
 
 val DarkChatColors = ChatColors(
-    outgoingBubble = Color(0xFF2A58D2),        // a touch lighter so it stands out from the dark background (3:1)
+    outgoingBubble = Color(0xFF2A58D2),        // a touch lighter so it stands out from the dark background (3.1:1)
     onOutgoingBubble = Color.White,            // 6.1:1
-    incomingBubble = Color(0xFF292A2F),
-    onIncomingBubble = Color(0xFFE3E2E9),      // 11:1
+    incomingBubble = Color(0xFF23252D),
+    onIncomingBubble = Color(0xFFE3E2E9),      // 11.9:1
     readTick = OrangeOnBlue,                   // 3.4:1 on the bubble
     tick = Color(0xFFD6DEF8),                  // 4.6:1 on the bubble
     unreadBadge = Orange,
     onUnreadBadge = OnOrange,
+    chatBackground = Color(0xFF0E1016),
+    notice = Color(0xFF1B1D24),
+    quoteOnOutgoing = Color(0xFF20429E),       // white 9.0:1, the orange name 5.0:1
+    quoteAccentOnOutgoing = OrangeOnBlue,
+    quoteOnIncoming = Color(0xFF2E3039),       // light-blue name 7.7:1, grey text 7.7:1
+    reactionChip = Color(0xFF2E3039),
+    field = Color(0xFF23252D),
 )
 
 val LocalChatColors = staticCompositionLocalOf { LightChatColors }

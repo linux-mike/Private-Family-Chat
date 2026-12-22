@@ -66,9 +66,17 @@ class UpdateNoticeTest {
     @Test fun theNotificationNamesTheVersionAndOpensTheApp() {
         androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().uiAutomation
             .grantRuntimePermission(ctx().packageName, android.Manifest.permission.POST_NOTIFICATIONS)
-        showUpdateNotification(ctx(), v9)
         val nm = ctx().getSystemService(NotificationManager::class.java)
-        val n = nm.activeNotifications.single { it.id == UpdateNotice.NOTIFICATION_ID }.notification
+        // The system takes a moment to list it, and the app under test may be clearing its own notice just now
+        // (it runs beside this test and looks for updates itself): shown again until it is seen.
+        var found: android.service.notification.StatusBarNotification? = null
+        for (attempt in 1..10) {
+            showUpdateNotification(ctx(), v9)
+            Thread.sleep(200)
+            found = nm.activeNotifications.singleOrNull { it.id == UpdateNotice.NOTIFICATION_ID }
+            if (found != null) break
+        }
+        val n = org.junit.Assert.assertNotNull("the update notification is not shown", found).let { found!!.notification }
         assertEquals("Update available", n.extras.getCharSequence(android.app.Notification.EXTRA_TITLE).toString())
         assertTrue("0.6.2" in n.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString())
         assertEquals(ctx().packageName, n.contentIntent.creatorPackage)

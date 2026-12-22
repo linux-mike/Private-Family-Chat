@@ -37,6 +37,31 @@ Order changed by the owner on 2026-12-21: calls come straight after groups; back
 The step letters in the tables below still use the earlier lettering for calls (D) and message actions (C);
 backup rows marked E belong to step I.
 
+## Task list (owner, 2026-12-22)
+
+The owner went through what was still missing and handed this back as the list to build, in this order.
+Each block is one or more releases; backup stays last.
+
+| # | Block | Content |
+|---|---|---|
+| 1 | Messages | **done in 0.7.0:** reply by swipe, reactions, edit, delete for everyone and for me, forward, star (with the list of starred messages), copy, the restyled chat, dark look as the default with a Theme choice · **open:** pin; message info, search, bold/italic formatting, link previews, drafts; online / last seen, wallpaper and font size, scheduled messages |
+| 2 | Chat list | archive, pin, mark unread, mute, filters, clear chat, block and report |
+| 3 | Sharing | location (current and live, on the free OpenStreetMap maps), contact cards, polls, events; photo editor before sending; video recording in the in-app camera, HD switch, round video notes; files over 100 MB, auto-download rules |
+| 4 | Voice messages | waveform, "played" marker, playing on after leaving the chat |
+| 5 | Groups | invite link and QR, permissions (who may edit, send, add), @mentions, recent history for new members, admin deleting anyone's message, groups in common |
+| 6 | Calls | call waiting, picture-in-picture, Bluetooth device choice, call links and scheduled calls, ringing only some group members, screen sharing, reactions and raise hand, background blur |
+| 7 | Status | the Updates tab with 24-hour status and the About note |
+| 8 | Privacy | who sees last seen / photo / About, read receipts on/off, disappearing messages, app lock and chat lock |
+| 9 | Contacts | import contacts from the phone's address book and send them an invite link (the address book stays on the phone) |
+| 10 | Notifications | separate tones per chat or group, reaction notifications |
+| 11 | Devices and data | move chats to a new phone, storage management, export chat, delete account, linked devices (web, Windows, Linux app), two accounts in one app |
+| 12 | Broadcast lists and channels | |
+| 13 | Languages | English, plus Portuguese and German |
+| 14 | Backup | last, by the owner's decision |
+
+Not on this list, so not built unless the owner asks: GIFs and stickers, view-once media (and with it screenshot
+blocking for view once), playback speed for voice messages.
+
 ## Account and profile
 
 | WhatsApp | Here |
