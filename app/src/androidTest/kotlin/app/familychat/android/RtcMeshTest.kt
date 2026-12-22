@@ -72,6 +72,8 @@ class RtcMeshTest {
 
     /** The camera is only restarted when the size has to change, not each time someone comes or goes. */
     @Test fun thePictureGetsSmallerFromFourConnections() {
-        assertEquals(listOf(Triple(640, 360, 24), Triple(640, 360, 24), Triple(480, 270, 15), Triple(480, 270, 15)), listOf(1, 3, 4, 7).map { groupCapture(it) })
+        // Two people in a group's call see each other as sharply as in a call between two.
+        assertEquals(listOf(Triple(1280, 720, 30), Triple(1280, 720, 30)), listOf(0, 1).map { groupCapture(it) })
+        assertEquals(listOf(Triple(640, 360, 24), Triple(640, 360, 24), Triple(480, 270, 15), Triple(480, 270, 15)), listOf(2, 3, 4, 7).map { groupCapture(it) })
     }
 }

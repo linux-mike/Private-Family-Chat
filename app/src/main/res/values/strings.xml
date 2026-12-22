@@ -310,10 +310,6 @@
     <string name="call_group_open">Open</string>
     <string name="call_group_in_it">You\'re in this call</string>
     <string name="call_group_running">%1$s · %2$s</string>
-    <plurals name="call_group_people">
-        <item quantity="one">%d person</item>
-        <item quantity="other">%d people</item>
-    </plurals>
     <string name="call_group_voice">Group voice call</string>
     <string name="call_group_video">Group video call</string>
     <string name="call_group_join_voice">Join the voice call</string>

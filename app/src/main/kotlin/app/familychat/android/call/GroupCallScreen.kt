@@ -37,7 +37,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -188,9 +187,13 @@ private fun Tile(m: CallMember, name: String, avatarVersion: Int, picture: Video
     }
 }
 
-/** The bar atop a group's chat while a call runs in the group: join it, or go back to it. [people]: how many are in it. */
+/** Who is in a call, for one line: the first few by name, the rest counted. */
+internal fun inCallNames(names: List<String>): String =
+    names.take(3).joinToString(", ") + if (names.size > 3) " +${names.size - 3}" else ""
+
+/** The bar atop a group's chat while a call runs in the group: join it, or go back to it. [people]: the names of those in it. */
 @Composable
-fun GroupCallBanner(bar: GroupCallBar, video: Boolean, people: Int, onJoin: () -> Unit, onOpen: () -> Unit) {
+fun GroupCallBanner(bar: GroupCallBar, video: Boolean, people: List<String>, onJoin: () -> Unit, onOpen: () -> Unit) {
     if (bar == GroupCallBar.NONE) return
     Surface(color = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.fillMaxWidth()) {
         Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -198,7 +201,8 @@ fun GroupCallBanner(bar: GroupCallBar, video: Boolean, people: Int, onJoin: () -
             Spacer(Modifier.width(12.dp))
             Text(
                 if (bar == GroupCallBar.RETURN) stringResource(R.string.call_group_in_it)
-                else stringResource(R.string.call_group_running, stringResource(if (video) R.string.call_video else R.string.call_voice), pluralStringResource(R.plurals.call_group_people, people, people)),
+                else if (people.isEmpty()) stringResource(if (video) R.string.call_video else R.string.call_voice)
+                else stringResource(R.string.call_group_running, stringResource(if (video) R.string.call_video else R.string.call_voice), inCallNames(people)),
                 Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (bar == GroupCallBar.RETURN) TextButton(onClick = onOpen) { Text(stringResource(R.string.call_group_open)) }
             else Button(onClick = onJoin) { Text(stringResource(R.string.call_group_join)) }

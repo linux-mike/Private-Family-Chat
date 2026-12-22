@@ -237,6 +237,9 @@ class CallEngine(
         lock.withLock { group.onNews(fromUserId, s, serverTimestamp, backlog) }
     }
 
+    // Carried through whole: the screen that changed the group may close meanwhile, and a call half left keeps the microphone.
+    override suspend fun onGroupChanged(groupId: String) { whole { group.groupChanged(groupId) } }
+
     override suspend fun onBacklogDone(): Unit = lock.withLock {
         val open = waiting.values.toList()
         waiting.clear()
@@ -326,9 +329,11 @@ class CallEngine(
                 CallEnd.HUNG_UP -> CallOutcome.CANCELLED
                 else -> CallOutcome.FAILED
             }
-            else -> when (end) {
-                CallEnd.DECLINED -> CallOutcome.DECLINED
-                CallEnd.FAILED -> CallOutcome.FAILED
+            else -> when {
+                end == CallEnd.DECLINED -> CallOutcome.DECLINED
+                end == CallEnd.FAILED -> CallOutcome.FAILED
+                // Accepted, and ended before the connection stood: taken, not missed.
+                end == CallEnd.HUNG_UP && c.phase == CallPhase.CONNECTING -> CallOutcome.ANSWERED
                 else -> CallOutcome.MISSED
             }
         }

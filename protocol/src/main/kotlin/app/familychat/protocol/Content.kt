@@ -187,6 +187,11 @@ sealed interface Content {
         val video: Boolean = false,
         val members: List<String> = emptyList(),
         val sentAt: Long,
+        /**
+         * With "join": the sender is coming into the call now (and is not just saying that it is in). Whoever still
+         * holds a connection to the sender from before — its phone dropped out without a word — makes a new one.
+         */
+        val entering: Boolean = false,
     ) : Content {
         /** This news as far as it can be trusted, or null if it says nothing this version understands. */
         fun sanitized(): GroupCall? {

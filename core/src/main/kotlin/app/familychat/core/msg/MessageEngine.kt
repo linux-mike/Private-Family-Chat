@@ -288,6 +288,11 @@ class MessageEngine(
         publish(current, next, action, subjects)
     }
 
+    /** A call of the group may be under way: whoever is no longer in the group is out of it. Never stops the change itself. */
+    private suspend fun callsOnGroupChanged(groupId: String) {
+        try { calls?.onGroupChanged(groupId) } catch (e: CancellationException) { throw e } catch (e: Exception) { }
+    }
+
     /** Stores the new state, writes the line for the chat, and sends both to everyone who was or now is a member. */
     private suspend fun publish(before: Group?, wanted: Group, action: GroupAction, subjects: List<String>): Group {
         val me = self.userId
@@ -297,6 +302,7 @@ class MessageEngine(
             val line = Content.GroupUpdate(UUID.randomUUID().toString(), wanted.id, wanted.revision, wanted.name, "", null, listOf(GroupMemberWire(me)), action, emptyList(), clock())
             store.insert(ChatMessage(line.id, wanted.chatId, true, line.toJson(), line.sentAt, null, MsgStatus.SENT, MsgKind.GROUP_NOTE))
             _events.emit(EngineEvent.GroupChanged(wanted.id))
+            callsOnGroupChanged(wanted.id)
             return wanted
         }
         val update = requireNotNull(Content.GroupUpdate(UUID.randomUUID().toString(), wanted.id, wanted.revision, wanted.name, wanted.description,
@@ -314,6 +320,7 @@ class MessageEngine(
         store.addDeliveries(note.id, ((now - old.toSet()) + old + now).distinct() - me)
         for (gone in old - now.toSet()) stopWaitingFor(next.chatId, gone, except = note.id)
         _events.emit(EngineEvent.GroupChanged(next.id))
+        callsOnGroupChanged(next.id)
         guarded("send") { transmit(note) }
         showEarly(next)
         return next
@@ -789,6 +796,7 @@ class MessageEngine(
         val note = ChatMessage(u.id, next.chatId, false, shown.toJson(), u.sentAt, serverTimestamp, MsgStatus.RECEIVED_READ, MsgKind.GROUP_NOTE, senderUserId = senderId)
         if (store.insert(note)) _events.emit(EngineEvent.MessageReceived(note))
         _events.emit(EngineEvent.GroupChanged(next.id))
+        callsOnGroupChanged(next.id)
         showEarly(next)
     }
 

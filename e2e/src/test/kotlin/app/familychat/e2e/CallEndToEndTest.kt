@@ -246,4 +246,16 @@ class CallEndToEndTest {
         for (r in listOf(CallRecord(true, CallOutcome.ANSWERED, 151), CallRecord(false, CallOutcome.MISSED))) assertEquals(r, CallRecord.parse(r.encode()))
         assertNull(CallRecord.parse("hello")); assertNull(CallRecord.parse("video:NOPE:1"))
     }
+
+    @Test fun `accepting and hanging up before the connection stands is not a missed call`() = server {
+        val (a, b) = people("A", "B")
+        a.media.connects = false; b.media.connects = false
+        assertTrue(a.calls.call(b.userId, video = false))
+        eventually { assertEquals(CallPhase.RINGING_HERE, b.phase) }
+        b.calls.accept()
+        eventually { assertEquals(CallPhase.CONNECTING, b.phase) }
+        b.calls.hangUp()
+        eventually { assertEquals(CallPhase.ENDED, b.phase) }
+        assertEquals(listOf(false to CallOutcome.ANSWERED), b.callsWith(a).map { it.first to it.second.outcome })
+    }
 }

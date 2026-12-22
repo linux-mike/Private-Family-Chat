@@ -72,15 +72,15 @@ internal class GroupCalls(private val e: CallEngine) {
 
     // ---- telling the group
 
-    private suspend fun news(to: String, kind: String, callId: String, groupId: String, video: Boolean, members: Collection<String>): Boolean = try {
-        e.sendGroup(to, Content.GroupCall(UUID.randomUUID().toString(), callId, groupId, kind, video, members.toList(), e.clock()))
+    private suspend fun news(to: String, kind: String, callId: String, groupId: String, video: Boolean, members: Collection<String>, entering: Boolean = false): Boolean = try {
+        e.sendGroup(to, Content.GroupCall(UUID.randomUUID().toString(), callId, groupId, kind, video, members.toList(), e.clock(), entering))
     } catch (x: CancellationException) { throw x } catch (x: Exception) { false }
 
     /** Tells every other member of the call's group. True if at least one could be told. */
-    private suspend fun tellGroup(kind: String, c: CallState, video: Boolean, members: Collection<String>): Boolean {
+    private suspend fun tellGroup(kind: String, c: CallState, video: Boolean, members: Collection<String>, entering: Boolean = false): Boolean {
         val groupId = c.groupId ?: return false
         var any = false
-        for (p in e.groupMembers(groupId).orEmpty()) if (p != self) any = news(p, kind, c.callId, groupId, video, members) || any
+        for (p in e.groupMembers(groupId).orEmpty()) if (p != self) any = news(p, kind, c.callId, groupId, video, members, entering) || any
         return any
     }
 
@@ -159,7 +159,7 @@ internal class GroupCalls(private val e: CallEngine) {
         if (c.phase != CallPhase.CONNECTING) e._state.value = c.copy(phase = CallPhase.CONNECTING)
         if (!open(c)) { e.finish(CallEnd.FAILED); return }
         keep(info.copy(members = info.members + self))
-        tellGroup(Content.GroupCall.JOIN, c, c.camera, others + self)
+        tellGroup(Content.GroupCall.JOIN, c, c.camera, others + self, entering = true)
         for (p in others) connect(p, knowsMe = true)
     }
 
@@ -225,18 +225,35 @@ internal class GroupCalls(private val e: CallEngine) {
                     // This phone is in another call of the same group. One that is under way stands. Two that were
                     // started at the same moment: the call with the smaller id stands (see ring()).
                     val unanswered = c.phase == CallPhase.CALLING || c.phase == CallPhase.RINGING_HERE
-                    if (!unanswered || s.callId > c.callId) return
+                    if (!unanswered) {
+                        // Whoever rings the group does not know that a call is running in it (its phone was restarted,
+                        // or it has just come into the group): it is told, and goes into this one instead.
+                        if (!c.over && legs.isNotEmpty()) news(from, Content.GroupCall.JOIN, c.callId, s.groupId, c.camera, legs.keys + self)
+                        return
+                    }
+                    if (s.callId > c.callId) return
                 } else if (known != null && known.callId != s.callId && known.members.size <= 1 && known.callId < s.callId && e.clock() - known.at < e.ringMs) return
                 keep(GroupCallInfo(s.callId, s.groupId, s.video, from, s.members.filter { it in people && it != self }.toSet() + from, if (backlog) serverTimestamp else e.clock()))
                 if (backlog) { if (waiting.size < MAX_WAITING_RINGS) waiting[s.callId] = Rung(from, s, serverTimestamp) }
                 else ring(from, s, e.clock())
             }
             Content.GroupCall.JOIN -> {
-                if (sameGroup && !mine) return   // busy with another call of this group: only that one counts here
+                if (sameGroup && !mine) {
+                    // This phone is in another call of the group. If that is its own call and nobody has answered it,
+                    // while people are talking in this one: its own is given up, and it goes into theirs.
+                    // News that had waited on the server is only believed while fresh: that call may be long over.
+                    if (c != null && c.outgoing && c.phase == CallPhase.CALLING && (!backlog || e.clock() - serverTimestamp <= e.freshRingMs)) {
+                        keep(GroupCallInfo(s.callId, s.groupId, s.video, from, s.members.filter { it in people && it != self }.toSet() + from, e.clock()))
+                        giveUpFor(c, s.callId, from, s.video)
+                    }
+                    return
+                }
                 if (known?.callId == s.callId) keep(known.copy(members = known.members + from))
                 else keep(GroupCallInfo(s.callId, s.groupId, s.video, from, s.members.filter { it in people && it != self }.toSet() + from, if (backlog) serverTimestamp else e.clock()))
                 if (mine && c != null && c.phase != CallPhase.RINGING_HERE) {
                     if (c.phase == CallPhase.CALLING) { e.ringJob?.cancel(); e.ringJob = null; e._state.value = c.copy(phase = CallPhase.CONNECTING) }
+                    // Coming in anew: a connection this phone still holds to that person is from before, and dead.
+                    if (s.entering) legs[from]?.let { old -> if (old.described || old.connected) renew(from) }
                     connect(from, knowsMe = self in s.members)
                     member(from) { it.copy(camera = s.video) }
                 }
@@ -280,19 +297,51 @@ internal class GroupCalls(private val e: CallEngine) {
             }
             // This phone started the other one and nobody has joined it: it is given up without a trace, and this
             // phone goes into the one that stands.
-            tellGroup(Content.GroupCall.LEAVE, c, false, emptyList())
-            e.ringJob?.cancel(); e.ringJob = null
-            if (e.mediaOpen) e.media.close(c.callId)
-            e.mediaOpen = false
-            for (l in legs.values) l.timer?.cancel()
-            legs.clear()
-            e._state.value = CallState(s.callId, from, outgoing = false, video = s.video || c.video, phase = CallPhase.CONNECTING,
-                camera = c.camera, startedAt = c.startedAt, groupId = s.groupId)
-            join()
+            giveUpFor(c, s.callId, from, s.video)
             return
         }
         if (c != null) { missed(from, s, at); return }   // in a call: it does not ring
         ringHere(CallState(s.callId, from, outgoing = false, video = s.video, phase = CallPhase.RINGING_HERE, startedAt = at, groupId = s.groupId))
+    }
+
+    /** This phone's own call [c], which nobody has answered, is dropped without a trace for the call [callId] of the same group. */
+    private suspend fun giveUpFor(c: CallState, callId: String, starter: String, video: Boolean) {
+        tellGroup(Content.GroupCall.LEAVE, c, false, emptyList())
+        e.ringJob?.cancel(); e.ringJob = null
+        if (e.mediaOpen) e.media.close(c.callId)
+        e.mediaOpen = false
+        for (l in legs.values) l.timer?.cancel()
+        legs.clear()
+        e._state.value = CallState(callId, starter, outgoing = false, video = video || c.video, phase = CallPhase.CONNECTING,
+            camera = c.camera, startedAt = c.startedAt, groupId = c.groupId)
+        join()
+    }
+
+    /** The connection to [p] is closed to be made anew; the call goes on meanwhile, also if it was the only one. */
+    private fun renew(p: String) {
+        val c = e.current ?: return
+        val leg = legs.remove(p) ?: return
+        leg.timer?.cancel(); leg.timer = null
+        e.media.closePeer(c.callId, p)
+        member(p) { it.copy(connected = false) }
+    }
+
+    /** Who is in the group has changed: nobody who is not in it stays in its call, this phone included. */
+    suspend fun groupChanged(groupId: String) {
+        val people = e.groupMembers(groupId)
+        val c = e.current?.takeIf { it.groupId == groupId && !it.over }
+        if (people == null || self !in people) {
+            if (c != null) {
+                if (c.phase != CallPhase.RINGING_HERE) for (p in legs.keys.toList()) e.signal(p, CallSignal.HANGUP, c.callId, reason = HangupReason.ENDED, groupId = groupId)
+                e.finish(if (c.phase == CallPhase.RINGING_HERE) CallEnd.MISSED else CallEnd.HUNG_UP)
+            }
+            if (_ongoing.value.containsKey(groupId)) _ongoing.value = _ongoing.value - groupId
+            return
+        }
+        if (c != null) for (p in legs.keys.toList()) if (p !in people) drop(p, tell = true)
+        _ongoing.value[groupId]?.let { info -> people(groupId, info.callId) { it.filter { m -> m in people }.toSet() } }
+        // It rings here, and whoever rang (nobody else is in it yet) is out of the group: there is no call to answer.
+        if (c != null && c.phase == CallPhase.RINGING_HERE && _ongoing.value[groupId]?.callId != c.callId) e.finish(CallEnd.MISSED)
     }
 
     private fun ringHere(c: CallState) {
@@ -364,14 +413,16 @@ internal class GroupCalls(private val e: CallEngine) {
         val leg = legs[ev.peerUserId] ?: return
         when (ev) {
             is MediaEvent.LocalCandidates -> if (ev.candidates.isNotEmpty()) e.signal(ev.peerUserId, CallSignal.ICE, c.callId, candidates = ev.candidates, groupId = c.groupId)
-            is MediaEvent.Connected -> if (!leg.connected) {
+            // Only a connection whose descriptions are exchanged can stand or fail: anything earlier is left over
+            // from a connection to the same person that was closed to be made anew.
+            is MediaEvent.Connected -> if (leg.described && !leg.connected) {
                 leg.connected = true
                 leg.timer?.cancel(); leg.timer = null
                 member(ev.peerUserId) { it.copy(connected = true) }
                 val now = e.current ?: return
                 if (now.connectedAt == null) e._state.value = now.copy(phase = CallPhase.ACTIVE, connectedAt = e.clock())
             }
-            is MediaEvent.Failed -> drop(ev.peerUserId, tell = true)
+            is MediaEvent.Failed -> if (leg.described) drop(ev.peerUserId, tell = true)
         }
     }
 
@@ -392,9 +443,12 @@ internal class GroupCalls(private val e: CallEngine) {
                 CallEnd.HUNG_UP -> CallOutcome.CANCELLED
                 else -> CallOutcome.FAILED
             }
-            else -> when (end) {
-                CallEnd.DECLINED -> CallOutcome.DECLINED
-                CallEnd.FAILED -> CallOutcome.FAILED
+            else -> when {
+                end == CallEnd.DECLINED -> CallOutcome.DECLINED
+                // Could not get in — no connection, or the call was full: tried, not missed.
+                end == CallEnd.FAILED || end == CallEnd.BUSY -> CallOutcome.FAILED
+                // Accepted, and ended before anyone was heard: taken, not missed.
+                end == CallEnd.HUNG_UP && c.phase == CallPhase.CONNECTING -> CallOutcome.ANSWERED
                 else -> CallOutcome.MISSED
             }
         }
@@ -402,7 +456,7 @@ internal class GroupCalls(private val e: CallEngine) {
         val line = ChatMessage(c.callId, groupChatId(groupId), c.outgoing, CallRecord(c.video, outcome, seconds).encode(), c.startedAt, null,
             if (c.outgoing) MsgStatus.SENT else MsgStatus.RECEIVED_READ, MsgKind.CALL, senderUserId = if (c.outgoing) null else c.peerUserId)
         // A call first missed or declined and then joined after all keeps one line, and it says that it was taken.
-        try { if (wasIn) e.replace(line) else e.record(line) } catch (x: CancellationException) { throw x } catch (x: Exception) { }
+        try { if (outcome == CallOutcome.ANSWERED) e.replace(line) else e.record(line) } catch (x: CancellationException) { throw x } catch (x: Exception) { }
     }
 
     /** A group's call that did not ring here; [at] is when it was made. */

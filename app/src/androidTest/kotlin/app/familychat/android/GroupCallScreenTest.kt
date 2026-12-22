@@ -12,6 +12,10 @@ import app.familychat.android.call.GroupCallBar
 import app.familychat.android.call.GroupCallLayout
 import app.familychat.android.call.StartGroupCallDialog
 import app.familychat.android.call.groupCallBar
+import app.familychat.android.call.inCallNames
+import app.familychat.android.ui.calls.callTitle
+import app.familychat.core.call.CallOutcome
+import app.familychat.core.call.CallRecord
 import app.familychat.android.call.tileColumns
 import app.familychat.android.ui.theme.FamilyChatTheme
 import app.familychat.core.call.CallEnd
@@ -78,11 +82,28 @@ class GroupCallScreenTest {
 
     @Test fun theJoinBarJoins() {
         var joined = 0
-        compose.setContent { FamilyChatTheme { GroupCallBanner(GroupCallBar.JOIN, video = true, people = 2, onJoin = { joined++ }, onOpen = {}) } }
-        compose.onNodeWithText("Video call · 2 people").assertIsDisplayed()
+        compose.setContent { FamilyChatTheme { GroupCallBanner(GroupCallBar.JOIN, video = true, people = listOf("Anna", "Ben"), onJoin = { joined++ }, onOpen = {}) } }
+        compose.onNodeWithText("Video call · Anna, Ben").assertIsDisplayed()
         compose.onNodeWithText("Join").performClick()
         compose.waitForIdle()
         assertEquals(1, joined)
+    }
+
+    @Test fun theJoinBarNamesWhoIsInTheCallAndCountsTheRest() {
+        assertEquals("Anna", inCallNames(listOf("Anna")))
+        assertEquals("Anna, Ben, Cleo", inCallNames(listOf("Anna", "Ben", "Cleo")))
+        assertEquals("Anna, Ben, Cleo +2", inCallNames(listOf("Anna", "Ben", "Cleo", "Dora", "Emil")))
+        assertEquals("", inCallNames(emptyList()))
+    }
+
+    @Test fun aCallInAGroupIsCalledAGroupCallInItsChat() {
+        val context = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+        fun title(video: Boolean, outcome: CallOutcome, outgoing: Boolean, group: Boolean) = callTitle(context, CallRecord(video, outcome), outgoing, group)
+        assertEquals("Group voice call", title(false, CallOutcome.ANSWERED, outgoing = true, group = true))
+        assertEquals("Group video call", title(true, CallOutcome.NO_ANSWER, outgoing = true, group = true))
+        assertEquals("Missed group voice call", title(false, CallOutcome.MISSED, outgoing = false, group = true))
+        assertEquals("Missed group video call", title(true, CallOutcome.MISSED, outgoing = false, group = true))
+        assertEquals("Voice call", title(false, CallOutcome.ANSWERED, outgoing = true, group = false))
     }
 
     @Test fun callingAGroupAsksFirstBecauseEveryoneRings() {

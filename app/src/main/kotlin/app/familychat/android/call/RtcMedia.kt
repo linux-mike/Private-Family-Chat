@@ -56,7 +56,11 @@ private const val PASS_REUSE_MS = 3_600_000L
  * How big and how fast this phone's camera picture is in a group's call with [connections] others: it is sent once
  * per person, so it gets smaller as the call grows. Width, height, pictures a second.
  */
-internal fun groupCapture(connections: Int): Triple<Int, Int, Int> = if (connections >= 4) Triple(480, 270, 15) else Triple(640, 360, 24)
+internal fun groupCapture(connections: Int): Triple<Int, Int, Int> = when {
+    connections <= 1 -> Triple(1280, 720, 30)   // two people: as sharp as a call between two
+    connections >= 4 -> Triple(480, 270, 15)
+    else -> Triple(640, 360, 24)
+}
 
 internal fun groupRelayUrls(urls: List<String>): List<String> = urls.filterNot { "transport=tcp" in it.lowercase() }
 
@@ -291,12 +295,13 @@ class RtcMedia(
     private fun tune() {
         if (!group) return
         val many = legs.size >= 4
+        val two = legs.size <= 1
         for (l in legs.values) runCatching {
             val sender = l.videoSender ?: return@runCatching
             val p = sender.parameters
             if (p.encodings.isNotEmpty()) {
-                p.encodings[0].maxBitrateBps = if (many) 250_000 else 500_000
-                p.encodings[0].maxFramerate = if (many) 15 else 24
+                p.encodings[0].maxBitrateBps = if (two) null else if (many) 250_000 else 500_000
+                p.encodings[0].maxFramerate = if (two) null else if (many) 15 else 24
                 sender.parameters = p
             }
         }

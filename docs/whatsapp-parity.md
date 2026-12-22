@@ -139,7 +139,7 @@ backup rows marked E belong to step I.
 | Speaker, mute, camera flip, camera off, switch voice↔video, picture-in-picture | done (0.4.0) except picture-in-picture and choosing a Bluetooth device: C3 |
 | Tabs at the bottom (Chats, Updates, Calls), swipe between them, unread and missed counts | Chats and Calls done (0.5.0); the Updates tab comes with Status (F); Communities is out of scope |
 | Calls tab with history, new call, missed-call notification | done (0.5.0) |
-| Group calls up to 32, join a running call, add people | done (0.6.0) for up to 8 people, phone to phone (no media server; see the calls design): voice and video, everyone in the group rings, a running call can be joined from the group chat and the Calls tab. Choosing only some members to ring: C3 |
+| Group calls up to 32, join a running call, add people | done (0.6.0, hardened in 0.6.1) for up to 8 people, phone to phone (no media server; see the calls design): voice and video, everyone in the group rings, a running call can be joined from the group chat and the Calls tab. Choosing only some members to ring: C3 |
 | Call links, scheduled calls, silent group calls | C3 |
 | Screen sharing, emoji reactions, raise hand | C3 |
 | Background blur / filters | C3 (plain blur only if it needs no model; else excluded as AI) |

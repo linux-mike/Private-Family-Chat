@@ -5,6 +5,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class CallContentTest {
     private val call = "33333333-3333-3333-3333-333333333333"
@@ -83,5 +84,13 @@ class CallContentTest {
         assert(broken !is UnsupportedContentException)
         val known = assertFailsWith<IllegalArgumentException> { contentFromPaddedBytes(padded("""{"t":"call","id":"1"}""")) }
         assert(known !is UnsupportedContentException) { "a call signal with fields missing is broken, not unknown" }
+    }
+
+    @Test fun `a join can say that the sender is coming in anew, and news without that word still reads`() {
+        val join = presence("join").copy(entering = true)
+        assertEquals(true, (contentFromPaddedBytes(join.toPaddedBytes()) as Content.GroupCall).sanitized()?.entering)
+        assertTrue("\"entering\":true" in join.toJson())
+        // As 0.6.0 sent it: without the word.
+        assertEquals(false, (contentFromJson(join.toJson().replace(",\"entering\":true", "")) as Content.GroupCall).entering)
     }
 }

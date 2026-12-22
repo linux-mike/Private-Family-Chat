@@ -315,6 +315,7 @@ class GroupCallEndToEndTest {
         delay(300)
         together(a, b)
         assertEquals(0, c.media.locals.size)
+        eventually { assertEquals(listOf(false to CallOutcome.FAILED), c.callLines(g), "tried and could not get in: not a missed call") }
     }
 
     @Test fun `starting a call in a group whose call is running joins that call`() = server {
@@ -339,5 +340,136 @@ class GroupCallEndToEndTest {
         together(a, b, c)
         watch.cancel()
         assertEquals(false, CallPhase.RINGING_HERE in seen, "the phases the joining phone went through: $seen")
+    }
+
+    @Test fun `starting a call without knowing of the one that is running leads into the running one`() = server {
+        val (g, two) = family("A", "B"); val (a, b) = two
+        val c = people("C").single()
+        inACall(g, a, b)
+        // C comes into the group while the call runs: its phone has heard nothing of it.
+        a.engine.addMembers(g.id, listOf(c.userId))
+        eventually { for (p in listOf(a, b, c)) assertEquals(3, p.groups.group(g.id)?.members?.size) }
+        assertNull(c.running(g))
+        assertTrue(c.calls.callGroup(g.id, video = false))
+        together(a, b, c)
+        delay(300)
+        for (p in listOf(a, b, c)) assertEquals(emptyList(), p.callLines(g), "the call C gave up left no trace on ${p.userId.take(4)}")
+    }
+
+    @Test fun `someone whose phone dropped out without a word and comes back is connected anew at once`() = server {
+        val (g, all) = family("A", "B", "C"); val (a, b, c) = all
+        assertTrue(a.calls.callGroup(g.id, video = false))
+        eventually { assertEquals(CallPhase.RINGING_HERE, b.phase); assertEquals(CallPhase.RINGING_HERE, c.phase) }
+        b.calls.accept(); c.calls.accept(); together(a, b, c)
+        // C is gone and nobody hears of it: A and B still hold their connections to C.
+        c.connection.stop()
+        c.calls.hangUp()
+        eventually { assertEquals(CallPhase.ENDED, c.phase) }
+        assertEquals(setOf(b.userId, c.userId), a.hears())
+        c.connection.start(); c.connected()
+        for (p in all) p.calls.connectMs = 60_000   // waiting for the old connections to die must not be what saves it
+        assertTrue(c.calls.joinGroup(g.id))
+        eventually {
+            assertEquals(CallPhase.ACTIVE, c.phase)
+            assertEquals(setOf(a.userId, b.userId), c.hears())
+        }
+        for (p in listOf(a, b)) {
+            assertEquals(1, p.media.dropped.count { it == c.userId }, "the old connection to C was closed on ${p.userId.take(4)}")
+            eventually { assertEquals(setOf(a.userId, b.userId, c.userId) - p.userId, p.hears()) }
+        }
+    }
+
+    @Test fun `accepting and hanging up before anyone is heard is not a missed call`() = server {
+        val (g, all) = family("A", "B"); val (a, b) = all
+        a.media.connects = false; b.media.connects = false
+        assertTrue(a.calls.callGroup(g.id, video = false))
+        eventually { assertEquals(CallPhase.RINGING_HERE, b.phase) }
+        b.calls.accept()
+        eventually { assertEquals(CallPhase.CONNECTING, b.phase) }
+        b.calls.hangUp()
+        eventually { assertEquals(CallPhase.ENDED, b.phase) }
+        assertEquals(listOf(false to CallOutcome.ANSWERED), b.callLines(g))
+    }
+
+    @Test fun `someone taken out of the group during a call is out of the call`() = server {
+        val (g, all) = family("A", "B", "C"); val (a, b, c) = all
+        assertTrue(a.calls.callGroup(g.id, video = false))
+        eventually { assertEquals(CallPhase.RINGING_HERE, b.phase); assertEquals(CallPhase.RINGING_HERE, c.phase) }
+        b.calls.accept(); c.calls.accept(); together(a, b, c)
+        a.engine.removeMember(g.id, c.userId)
+        eventually { assertEquals(CallPhase.ENDED, c.phase) }
+        together(a, b)
+        for (p in listOf(a, b)) assertTrue(c.userId in p.media.dropped, "the connection to C was closed on ${p.userId.take(4)}")
+        assertTrue("close" in c.media.log, "C's microphone is off")
+        eventually { assertEquals(setOf(a.userId, b.userId), a.running(g)?.members) }
+    }
+
+    @Test fun `leaving the group during its call leaves the call`() = server {
+        val (g, all) = family("A", "B", "C"); val (a, b, c) = all
+        assertTrue(a.calls.callGroup(g.id, video = false))
+        eventually { assertEquals(CallPhase.RINGING_HERE, b.phase); assertEquals(CallPhase.RINGING_HERE, c.phase) }
+        b.calls.accept(); c.calls.accept(); together(a, b, c)
+        c.engine.leaveGroup(g.id)
+        eventually { assertEquals(CallPhase.ENDED, c.phase) }
+        together(a, b)
+        assertNull(c.running(g), "who left the group no longer sees its call")
+    }
+
+    @Test fun `old news of a call that is long over does not take away a call just started`() = server {
+        val (g, all) = family("A", "B", "C"); val (a, b, c) = all
+        assertTrue(c.calls.callGroup(g.id, video = false))
+        eventually { assertEquals(CallPhase.RINGING_HERE, a.phase); assertEquals(CallPhase.RINGING_HERE, b.phase) }
+        val mine = c.call?.callId
+        // What had waited on the server while C's phone was off: A and B talked, ten minutes ago.
+        val longAgo = System.currentTimeMillis() - 600_000
+        val old = Content.GroupCall(java.util.UUID.randomUUID().toString(), java.util.UUID.randomUUID().toString(), g.id, Content.GroupCall.JOIN,
+            members = listOf(a.userId, b.userId), sentAt = longAgo, entering = true)
+        c.calls.onGroupSignal(a.userId, old, serverTimestamp = longAgo, backlog = true)
+        delay(300)
+        assertEquals(CallPhase.CALLING, c.phase)
+        assertEquals(mine, c.call?.callId)
+        assertEquals(CallPhase.RINGING_HERE, a.phase, "A's phone still rings")
+        assertEquals(CallPhase.RINGING_HERE, b.phase, "B's phone still rings")
+    }
+
+    @Test fun `when the one who rings the group goes out of the group, the ringing stops`() = server {
+        val (g, all) = family("A", "B", "C"); val (a, b, c) = all
+        assertTrue(a.calls.callGroup(g.id, video = false))
+        eventually { assertEquals(CallPhase.RINGING_HERE, b.phase); assertEquals(CallPhase.RINGING_HERE, c.phase) }
+        a.engine.leaveGroup(g.id)
+        eventually { for (p in all) assertEquals(CallPhase.ENDED, p.phase, "phase of ${p.userId.take(4)}") }
+        for (p in listOf(b, c)) assertEquals(listOf(false to CallOutcome.MISSED), p.callLines(g))
+    }
+
+    @Test fun `a failure reported for a connection that is not made yet does not end it`() = server {
+        val (g, all) = family("A", "B")
+        val (first, second) = all.sortedBy { it.userId }   // the smaller id makes the connection, the other waits for it
+        first.media.offerDelayMs = 1500
+        assertTrue(first.calls.callGroup(g.id, video = false))
+        eventually { assertEquals(CallPhase.RINGING_HERE, second.phase) }
+        second.calls.accept()
+        eventually { assertEquals(CallPhase.CONNECTING, second.phase) }
+        // Left over from a connection to the same person that was closed a moment ago.
+        second.media.fail(assertNotNull(second.call).callId, first.userId)
+        together(first, second)
+        assertEquals(0, second.media.dropped.count { it == first.userId })
+    }
+
+    @Test fun `the only other one in the call can drop out without a word and come back, and the call goes on`() = server {
+        val (g, all) = family("A", "B"); val (a, b) = all
+        inACall(g, a, b)
+        b.connection.stop()
+        b.calls.hangUp()
+        eventually { assertEquals(CallPhase.ENDED, b.phase) }
+        assertEquals(setOf(b.userId), a.hears())
+        b.connection.start(); b.connected()
+        for (p in all) p.calls.connectMs = 60_000
+        assertTrue(b.calls.joinGroup(g.id))
+        eventually {
+            assertEquals(CallPhase.ACTIVE, b.phase); assertEquals(setOf(a.userId), b.hears())
+            assertEquals(CallPhase.ACTIVE, a.phase); assertEquals(setOf(b.userId), a.hears())
+        }
+        assertEquals(1, a.media.dropped.count { it == b.userId }, "the old connection was closed")
+        assertEquals(1, a.callLines(g).size + if (a.call?.over == false) 1 else 0, "still the one call for A")
     }
 }

@@ -4,6 +4,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.material3.Button
 import app.familychat.protocol.groupIdOf
+import app.familychat.protocol.isGroupChat
 import app.familychat.android.ui.groups.GroupAvatar
 import app.familychat.android.call.groupCallBar
 import app.familychat.android.call.StartGroupCallDialog
@@ -70,9 +71,11 @@ import java.time.format.FormatStyle
 
 private fun missed(r: CallRecord, outgoing: Boolean) = !outgoing && r.outcome == CallOutcome.MISSED
 
-/** "Voice call", "Missed video call". */
-fun callTitle(context: Context, r: CallRecord, outgoing: Boolean): String = context.getString(when {
-    missed(r, outgoing) -> if (r.video) R.string.call_missed_video else R.string.call_missed_voice
+/** "Voice call", "Missed video call"; in a group's chat ([group]) "Group voice call", "Missed group video call". */
+fun callTitle(context: Context, r: CallRecord, outgoing: Boolean, group: Boolean = false): String = context.getString(when {
+    missed(r, outgoing) -> if (group) { if (r.video) R.string.call_group_missed_video else R.string.call_group_missed_voice }
+        else if (r.video) R.string.call_missed_video else R.string.call_missed_voice
+    group -> if (r.video) R.string.call_group_video else R.string.call_group_voice
     else -> if (r.video) R.string.call_video else R.string.call_voice
 })
 
@@ -90,7 +93,7 @@ fun callDetail(context: Context, r: CallRecord, outgoing: Boolean): String = whe
 /** The line under a chat's name when a call is the last thing in it. */
 fun callPreview(context: Context, m: ChatMessage): String {
     val r = CallRecord.parse(m.body) ?: return context.getString(R.string.call_voice)
-    val title = (if (r.video) "\uD83C\uDFA5 " else "\uD83D\uDCDE ") + callTitle(context, r, m.outgoing)
+    val title = (if (r.video) "\uD83C\uDFA5 " else "\uD83D\uDCDE ") + callTitle(context, r, m.outgoing, isGroupChat(m.peerUserId))
     return if (r.outcome == CallOutcome.ANSWERED) "$title (${callDuration(r.seconds)})" else title
 }
 
@@ -115,7 +118,7 @@ fun CallLine(m: ChatMessage, onCall: (video: Boolean) -> Unit) {
                 }
                 Spacer(Modifier.width(12.dp))
                 Column {
-                    Text(callTitle(context, r, m.outgoing), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
+                    Text(callTitle(context, r, m.outgoing, isGroupChat(m.peerUserId)), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
                     Text(callDetail(context, r, m.outgoing) + " · " + time(m.sentAt), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }

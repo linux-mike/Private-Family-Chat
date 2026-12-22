@@ -94,6 +94,8 @@ interface CallSignals {
     suspend fun onSignal(fromUserId: String, signal: app.familychat.protocol.Content.Call, serverTimestamp: Long, backlog: Boolean)
     /** News about a group's call: it rings, someone is in, someone left. */
     suspend fun onGroupSignal(fromUserId: String, signal: app.familychat.protocol.Content.GroupCall, serverTimestamp: Long, backlog: Boolean) {}
+    /** Who is in a group has changed (or this phone is no longer in it). */
+    suspend fun onGroupChanged(groupId: String) {}
     /** Everything that had been waiting on the server has arrived. */
     suspend fun onBacklogDone()
 }
