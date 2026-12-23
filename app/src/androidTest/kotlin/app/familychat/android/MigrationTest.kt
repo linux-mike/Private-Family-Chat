@@ -106,6 +106,12 @@ class MigrationTest {
             assertTrue(store.update("bob-id", false, "m1") { it.copy(starred = true, reactions = mapOf("me-id" to "👍")) })
             assertEquals(mapOf("me-id" to "👍"), store.message("bob-id", false, "m1")!!.reactions)
             assertEquals(listOf("m1"), store.starred().first().map { it.id })
+            // and statuses (schema version 16): none before, and it takes them
+            val stories = app.familychat.android.data.RoomStoryStore(db)
+            assertTrue(stories.all().isEmpty()); assertTrue(stories.mutedFlow().first().isEmpty())
+            stories.put(app.familychat.core.story.Story("s1", "bob-id", false, "hello", 2, null, 5000))
+            stories.mute("bob-id", true)
+            assertEquals("hello", stories.story("s1")?.text); assertEquals(setOf("bob-id"), stories.mutedFlow().first())
             // and drafts, and the times a message was delivered and read (schema version 6): none for what came before
             assertEquals(emptyMap(), store.drafts().first())
             store.setDraft("bob-id", "not sent yet")

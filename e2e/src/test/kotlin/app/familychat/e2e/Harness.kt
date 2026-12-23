@@ -138,7 +138,11 @@ class TestClient(
     val transferDir: java.io.File = tempDir("transfers"),
     /** Files the client would hand to the engine for sending live here. */
     val outbox: java.io.File = tempDir("outbox"),
+    val stories: app.familychat.core.story.InMemoryStoryStore = app.familychat.core.story.InMemoryStoryStore(),
+    val storyDir: java.io.File = tempDir("stories"),
 ) : AutoCloseable {
+    /** How far this phone's clock runs ahead of the real one, in milliseconds: for what takes a day. */
+    @Volatile var ahead = 0L
     private val settings = listOf(typingTimeoutMs, retryIntervalMs, inFlightTimeoutMs)
     private val limits = maxAttachmentBytes to deleteAfterDownload
     private val tries = uploadAttempts to uploadBackoffMs
@@ -188,7 +192,8 @@ class TestClient(
         retryIntervalMs = retryIntervalMs, inFlightTimeoutMs = inFlightTimeoutMs,
         mediaDir = mediaDir, tempDir = tempDir, maxAttachmentBytes = maxAttachmentBytes, deleteAfterDownload = deleteAfterDownload,
         uploadAttempts = uploadAttempts, uploadBackoffMs = uploadBackoffMs, groups = groups,
-        transferDir = transferDir, pieceBytes = pieceBytes, freeSpace = freeSpace)
+        transferDir = transferDir, pieceBytes = pieceBytes, freeSpace = freeSpace, storyStore = stories, storyDir = storyDir,
+        clock = { System.currentTimeMillis() + ahead })
     val events = CopyOnWriteArrayList<EngineEvent>()
     val media = FakeCallMedia()
     val calls = app.familychat.core.call.CallEngine(account.userId, engine::sendCallSignal, media, engine::recordCall, scope,
@@ -235,7 +240,7 @@ class TestClient(
     fun reopened(): TestClient {
         close()
         return TestClient(url, account, signal, store, settings[0], settings[1], settings[2], limits.first, limits.second, tries.first, tries.second,
-            pieceBytes, freeSpace, mediaDir, tempDir, transferDir, outbox).also { it.start() }
+            pieceBytes, freeSpace, mediaDir, tempDir, transferDir, outbox, stories, storyDir).also { it.start() }
     }
 
     companion object {

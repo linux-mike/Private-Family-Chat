@@ -55,6 +55,9 @@ fun Application.familyChat(deps: Deps) {
             runCatching { deps.envelopes.purgeOlderThan(deps.config.envelopeTtlDays) }
                 .onSuccess { if (it > 0) log.info("purged {} undelivered envelopes older than {} days", it, deps.config.envelopeTtlDays) }
                 .onFailure { log.warn("purge failed", it) }
+            runCatching { deps.media.purgeExpired() }
+                .onSuccess { if (it > 0) log.info("purged {} media files whose own lifetime was over", it) }
+                .onFailure { log.warn("media expiry purge failed", it) }
             runCatching { deps.media.purgeOlderThan(deps.config.mediaTtlDays) }
                 .onSuccess { if (it > 0) log.info("purged {} media files older than {} days", it, deps.config.mediaTtlDays) }
                 .onFailure { log.warn("media purge failed", it) }

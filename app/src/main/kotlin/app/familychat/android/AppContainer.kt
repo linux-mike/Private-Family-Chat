@@ -13,6 +13,11 @@ import app.familychat.core.msg.author
 import app.familychat.core.msg.again
 import app.familychat.core.msg.followingVoice
 import app.familychat.protocol.AttachmentKind
+import app.familychat.protocol.MAX_STORY_BYTES
+import app.familychat.protocol.MAX_STORY_VIDEO_MS
+import app.familychat.android.data.RoomStoryStore
+import app.familychat.core.story.Story
+import app.familychat.core.story.quote
 import app.familychat.core.media.PhotoEdit
 import app.familychat.core.media.SendQuality
 import app.familychat.android.sync.LiveLocationService
@@ -117,6 +122,8 @@ import app.familychat.protocol.b64
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -158,6 +165,7 @@ class AppContainer(private val app: Application) {
     lateinit var contacts: ContactStore; private set
     lateinit var messages: RoomMessageStore; private set
     lateinit var groups: RoomGroupStore; private set
+    lateinit var stories: RoomStoryStore; private set
     lateinit var scheduled: ScheduledStore; private set
     /** What the owner set for their chats (archived, pinned, muted, marked unread), their lists, and who is blocked. */
     lateinit var chatPrefs: ChatPrefsStore; private set
@@ -265,7 +273,7 @@ class AppContainer(private val app: Application) {
             try {
                 // An older version put over a newer one's data must not touch it (and must not end at every start).
                 db = AppDb.openIfReadable(app) ?: run { session.value = Session.NewerData; return@launch }
-                accounts = AccountStore(db); contacts = ContactStore(db); messages = RoomMessageStore(db); groups = RoomGroupStore(db); scheduled = ScheduledStore(db); chatPrefs = ChatPrefsStore(db)
+                accounts = AccountStore(db); contacts = ContactStore(db); messages = RoomMessageStore(db); groups = RoomGroupStore(db); stories = RoomStoryStore(db); scheduled = ScheduledStore(db); chatPrefs = ChatPrefsStore(db)
                 blockedIds.value = chatPrefs.blockedNow()
                 scope.launch { chatPrefs.blocked().collect { blockedIds.value = it.toSet() } }
                 val account = accounts.load()
@@ -307,6 +315,7 @@ class AppContainer(private val app: Application) {
         val connection = ChatConnection(BuildConfig.SERVER_URL, { accounts.cachedToken() }, scope)
         val engine = MessageEngine(self, api, connection, crypto, signal, messages, scope, preKeyIds = { n -> accounts.reservePreKeyIds(n) },
             mediaDir = files.received, tempDir = files.transfer, transferDir = files.resumable, groups = groups,
+            storyStore = stories, storyDir = files.stories,
             autoDownload = { a ->
                 downloadsByItself(a.kind, a.round, a.mime, a.size, networkKind(app), autoDownload.rules.value)
             })
@@ -373,6 +382,7 @@ class AppContainer(private val app: Application) {
             EngineEvent.MembersChanged -> refreshMembers()
             EngineEvent.Unauthorized -> scope.launch { onRemoved() }   // its own coroutine: onRemoved cancels the one we are in
             is EngineEvent.StatusChanged -> Unit
+            EngineEvent.StoriesChanged -> Unit   // the screens observe the database
             is EngineEvent.AttachmentChanged -> Unit   // the screens observe the database
             // Someone who asks to be let in may be a member of the server this phone has not heard of yet.
             is EngineEvent.GroupChanged -> if (groups.requests(e.groupId).any { contacts.get(it.userId) == null }) refreshMembers()
@@ -671,7 +681,89 @@ class AppContainer(private val app: Application) {
         chatPrefs.block(userId)
         blockedIds.value = chatPrefs.blockedNow()
         runtime?.engine?.setBlocked(blockedIds.value)
+        // Someone blocked no longer sees this phone's owner's statuses, the ones already out included.
+        runtime?.engine?.stories?.hideFrom(userId)
         notifier.cancel(userId)
+    }
+
+    // ---- status
+
+    /** How many statuses are being made ready right now (a photo shrunk, a video converted). */
+    val statusPreparing = MutableStateFlow(0)
+
+    /** The people a status goes to: everyone on the server but those this phone's owner has blocked. */
+    private suspend fun statusAudience(): List<String> {
+        val shut = chatPrefs.blockedNow()
+        return contacts.contacts().first().map { it.userId }.filter { it !in shut }
+    }
+
+    /** Shows [text] on the background [background] as a status, for a day. */
+    fun postStatus(text: String, background: Int) {
+        scope.launch {
+            val posted = runtime?.engine?.stories?.post(text, background, audience = statusAudience())
+            if (posted == null) notices.tryEmit(R.string.story_not_posted)
+        }
+    }
+
+    /**
+     * Makes a photo or video ready and shows it as a status with [caption] beneath it. Runs in the app's own scope,
+     * like sending into a chat. [scratch] is deleted afterwards (a camera shot).
+     */
+    fun postStatusMedia(uri: Uri, video: Boolean, caption: String = "", scratch: File? = null, quality: SendQuality = SendQuality.STANDARD, edit: PhotoEdit = PhotoEdit()) {
+        statusPreparing.update { it + 1 }
+        scope.launch {
+            try {
+                prepLock.withLock {
+                    // Asked before the work of converting it: a status takes a short video only.
+                    if (video && (videoLengthMs(uri) ?: 0L) > MAX_STORY_VIDEO_MS) { notices.tryEmit(R.string.story_video_too_long); return@withLock }
+                    val prepared = if (video) VideoPrep.prepare(app, uri, files, maxBytes = MAX_STORY_BYTES - 64 * 1024, quality = quality)
+                        else withContext(Dispatchers.IO) { ImagePrep.prepare(app, uri, files, quality, edit) }
+                    try {
+                        val posted = runtime?.engine?.stories?.post(caption, file = prepared.file, meta = prepared.meta, audience = statusAudience())
+                        if (posted == null) notices.tryEmit(R.string.story_not_posted)
+                    } finally {
+                        prepared.file.delete()   // the status keeps a copy of its own, for the day it is shown
+                    }
+                }
+            } catch (e: MediaTooLargeException) {
+                notices.tryEmit(R.string.media_too_large)
+            } catch (e: MediaUnreadableException) {
+                notices.tryEmit(R.string.media_unreadable)
+            } finally {
+                scratch?.delete()
+                statusPreparing.update { (it - 1).coerceAtLeast(0) }
+            }
+        }
+    }
+
+    private suspend fun videoLengthMs(uri: Uri): Long? = withContext(Dispatchers.IO) {
+        val r = MediaMetadataRetriever()
+        try {
+            r.setDataSource(app, uri)
+            r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+        } catch (e: Exception) {
+            null
+        } finally {
+            try { r.release() } catch (e: Exception) { }
+        }
+    }
+
+    /** This phone's owner has looked at the status [id]. */
+    fun statusSeen(id: String) { scope.launch { runtime?.engine?.stories?.seen(id) } }
+    fun statusLike(id: String, on: Boolean) { scope.launch { runtime?.engine?.stories?.like(id, on) } }
+    /** Takes back a status of one's own. */
+    fun statusDelete(id: String) { scope.launch { runtime?.engine?.stories?.delete(id) } }
+    fun statusRetry(id: String) { scope.launch { runtime?.engine?.stories?.retry(id) } }
+    /** Fetches the photo or video of a status. In the app's scope: closing the status does not break it off. */
+    fun statusLoad(id: String): Deferred<Boolean> = scope.async { runtime?.engine?.stories?.load(id) ?: false }
+    /** Whether the statuses of [userId] stand apart from the others' ([on]). */
+    fun statusMute(userId: String, on: Boolean) { scope.launch { stories.mute(userId, on) } }
+
+    /** Answers the status [story]: a message to its writer that shows what it answers. False if it could not be written. */
+    suspend fun statusReply(story: Story, body: String): Boolean {
+        val engine = runtime?.engine ?: return false
+        if (body.isBlank() || story.mine) return false
+        return sendOrRefuse { engine.sendText(story.authorId, body.trim(), replyTo = story.quote()) }
     }
 
     suspend fun unblock(userId: String) = runIn(scope) {

@@ -76,8 +76,11 @@ class ServerApi(
 
     /** Uploads an already encrypted file and returns the id the server gave it. */
     /** [readers]: how many people will fetch the file; the server keeps it until that many have confirmed. */
-    suspend fun uploadMedia(file: File, readers: Int = 1): String = withContext(Dispatchers.IO) {
+    suspend fun uploadMedia(file: File, readers: Int = 1,
+                            /** A lifetime of its own on the server, in hours; null: the general one. */
+                            keepHours: Int? = null): String = withContext(Dispatchers.IO) {
         val req = authed(Request.Builder().url("$base/v1/media").header("X-Fc-Readers", readers.coerceAtLeast(1).toString())
+            .apply { if (keepHours != null) header("X-Fc-Keep-Hours", keepHours.toString()) }
             .post(file.asRequestBody("application/octet-stream".toMediaType())))
         client.newCall(req).execute().use { resp ->
             val bytes = resp.body.bytes()

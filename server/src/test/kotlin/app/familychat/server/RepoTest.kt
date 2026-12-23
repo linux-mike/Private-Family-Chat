@@ -62,7 +62,8 @@ class RepoTest {
         assertEquals(0, db.tx { c -> c.createStatement().executeQuery("select count(*) from media").run { next(); getInt(1) } })
         assertEquals(0, db.tx { c -> c.createStatement().executeQuery("select count(*) from media_done").run { next(); getInt(1) } })
         assertEquals(0, db.tx { c -> c.createStatement().executeQuery("select count(*) from media_uploads").run { next(); getInt(1) } })
-        assertEquals(6, db.tx { c -> c.createStatement().executeQuery("select max(version) from schema_version").run { next(); getInt(1) } })
+        assertEquals(7, db.tx { c -> c.createStatement().executeQuery("select max(version) from schema_version").run { next(); getInt(1) } })
+        assertEquals(0, db.tx { c -> c.createStatement().executeQuery("select count(*) from media where expires_at is not null").run { next(); getInt(1) } })
         // and the newest column is there, empty
         assertEquals(emptyMap(), users.lastSeen(listOf(anna.userId)))
         assertEquals(emptyMap(), app.familychat.server.repo.Blocks(db).all())

@@ -74,6 +74,12 @@ class MessageActionsUiTest {
         assertEquals(1, tapped)
     }
 
+    @Test fun anAnswerToAStatusSaysThatItWasOne() {
+        show(text("m2", body = "Lovely!").copy(replyTo = Quote("s1", "anna", "The lake today", story = true)))
+        compose.onNodeWithText("Anna · Status").assertIsDisplayed()
+        compose.onNodeWithText("The lake today").assertIsDisplayed()
+    }
+
     @Test fun aReplyToOnesOwnPhotoSaysYouAndPhoto() {
         show(text("m2", body = "Nice").copy(replyTo = Quote("m1", "me", "", "IMAGE")))
         compose.onNodeWithText("You").assertIsDisplayed()

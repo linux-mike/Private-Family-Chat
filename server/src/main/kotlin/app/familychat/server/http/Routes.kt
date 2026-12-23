@@ -262,9 +262,13 @@ fun Route.apiRoutes(deps: Deps) {
         val readers = call.request.headers["X-Fc-Readers"]?.let { h ->
             h.toIntOrNull()?.takeIf { it in 1..MAX_GROUP_MEMBERS } ?: throw ApiException(HttpStatusCode.BadRequest, "bad_readers", "the reader count must be 1 to $MAX_GROUP_MEMBERS")
         } ?: 1
+        // A lifetime of its own (the file of a status): past it the file is deleted, fetched or not.
+        val keepHours = call.request.headers["X-Fc-Keep-Hours"]?.let { h ->
+            h.toIntOrNull()?.takeIf { it in 1..deps.config.mediaTtlDays * 24 } ?: throw ApiException(HttpStatusCode.BadRequest, "bad_keep_hours", "the lifetime must be 1 to ${deps.config.mediaTtlDays * 24} hours")
+        }
         val input = call.receiveChannel().toInputStream()
         val id = try {
-            io { deps.media.store(me.userId, input, length, readers) }
+            io { deps.media.store(me.userId, input, length, readers, keepHours) }
         } catch (e: MediaTooLargeException) {
             throw tooLarge
         } catch (e: MediaQuotaException) {

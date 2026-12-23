@@ -17,6 +17,8 @@ class MediaFiles(context: Context) {
     val received = File(context.filesDir, "media/in")
     /** What this phone sent: the shrunk photo, the converted video, the recorded voice note, the document copy. */
     val outgoing = File(context.filesDir, "media/out")
+    /** The photos and videos of statuses, one's own and the ones received: kept for the day they are shown. */
+    val stories = File(context.filesDir, "media/stories")
     /** Scratch space of the transfer engine. */
     val transfer = File(context.cacheDir, "transfer")
     /** Large files on their way up or down, kept so that a transfer can go on where it stopped. */
@@ -44,6 +46,6 @@ class MediaFiles(context: Context) {
     }
 
     fun deleteAll() {
-        for (dir in listOf(received, outgoing, transfer, scratch)) dir.deleteRecursively()
+        for (dir in listOf(received, outgoing, stories, transfer, scratch)) dir.deleteRecursively()
     }
 }

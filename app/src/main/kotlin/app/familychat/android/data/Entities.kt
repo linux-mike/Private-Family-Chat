@@ -227,3 +227,43 @@ class SenderKeyEntity(
 /** Someone with a group's invitation link who waits for an admin's yes. Kept on an admin's phone. */
 @Entity(tableName = "join_requests", primaryKeys = ["groupId", "userId"])
 data class JoinRequestEntity(val groupId: String, val userId: String, val at: Long)
+
+/**
+ * A status (mirrors core's `Story`): one's own or one that someone sent, kept for the day it is shown. Schema
+ * version 16. [state] is the enum name; [audience] and [views] are JSON; the `att…` columns are its photo or video
+ * (all null for a status of words alone).
+ */
+@Entity(tableName = "stories", indices = [Index("authorId")])
+data class StoryEntity(
+    @PrimaryKey val id: String,
+    val authorId: String,
+    val mine: Boolean,
+    val text: String,
+    val background: Int,
+    val postedAt: Long,
+    val seenAt: Long? = null,
+    val liked: Boolean = false,
+    val state: String,
+    val failure: String? = null,
+    /** One's own: the user ids it was sent to, as a JSON list. */
+    val audience: String? = null,
+    /** One's own: who looked at it, as a JSON list of `{"u": user id, "at": when, "l": liked}`. */
+    val views: String? = null,
+    val attKind: String? = null,
+    val attMime: String? = null,
+    val attSize: Long? = null,
+    val attWidth: Int? = null,
+    val attHeight: Int? = null,
+    val attDurationMs: Long? = null,
+    val attPreview: String? = null,
+    val attMediaId: String? = null,
+    val attKey: String? = null,
+    val attDigest: String? = null,
+    val attLocalPath: String? = null,
+    val attTransfer: String? = null,
+    val attFailure: String? = null,
+)
+
+/** Someone whose statuses this phone's owner does not want to be shown among the others. Schema version 16. */
+@Entity(tableName = "story_muted")
+data class StoryMutedEntity(@PrimaryKey val userId: String)

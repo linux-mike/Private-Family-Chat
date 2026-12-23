@@ -33,6 +33,8 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         ChatListEntity::class,
         ChatListMemberEntity::class,
         BlockedEntity::class,
+        StoryEntity::class,
+        StoryMutedEntity::class,
         SessionEntity::class,
         PreKeyEntity::class,
         SignedPreKeyEntity::class,
@@ -51,11 +53,12 @@ abstract class AppDb : RoomDatabase() {
     abstract fun groupDao(): GroupDao
     abstract fun signalDao(): SignalDao
     abstract fun chatListDao(): ChatListDao
+    abstract fun storyDao(): StoryDao
 
     companion object {
         const val DEFAULT_NAME = "familychat.db"
         /** The shape of the data this app version reads and writes. */
-        const val VERSION = 15
+        const val VERSION = 16
 
         /** Messages can carry a file. Only adds nullable columns, so every existing row stays as it is. */
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -184,6 +187,15 @@ abstract class AppDb : RoomDatabase() {
             }
         }
 
+        /** Statuses: what is shown for a day, and whose are not wanted among the others. Only adds tables. */
+        val MIGRATION_15_16 = object : Migration(15, 16) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS `stories` (`id` TEXT NOT NULL, `authorId` TEXT NOT NULL, `mine` INTEGER NOT NULL, `text` TEXT NOT NULL, `background` INTEGER NOT NULL, `postedAt` INTEGER NOT NULL, `seenAt` INTEGER, `liked` INTEGER NOT NULL, `state` TEXT NOT NULL, `failure` TEXT, `audience` TEXT, `views` TEXT, `attKind` TEXT, `attMime` TEXT, `attSize` INTEGER, `attWidth` INTEGER, `attHeight` INTEGER, `attDurationMs` INTEGER, `attPreview` TEXT, `attMediaId` TEXT, `attKey` TEXT, `attDigest` TEXT, `attLocalPath` TEXT, `attTransfer` TEXT, `attFailure` TEXT, PRIMARY KEY(`id`))")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_stories_authorId` ON `stories` (`authorId`)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `story_muted` (`userId` TEXT NOT NULL, PRIMARY KEY(`userId`))")
+            }
+        }
+
         /**
          * Opens (creating if necessary) the encrypted database [name] in the app's database
          * directory. Keep one instance per process and file. The file itself is opened lazily on
@@ -198,7 +210,7 @@ abstract class AppDb : RoomDatabase() {
             val factory = SupportOpenHelperFactory(key.copyOf(), null, false)
             return Room.databaseBuilder(context.applicationContext, AppDb::class.java, name)
                 .openHelperFactory(factory)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16)
                 .build()
         }
 

@@ -11,6 +11,7 @@ import app.familychat.core.net.MediaRejectedException
 import app.familychat.protocol.b64
 import app.familychat.protocol.unb64
 import app.familychat.protocol.AttachmentKind
+import app.familychat.core.story.quote
 import app.familychat.protocol.MAX_ATTACHMENT_BYTES
 import java.io.File
 import app.familychat.core.crypto.CryptoEngine
@@ -121,6 +122,9 @@ class MessageEngine(
     /** Ask the server to drop its copy once a file is safely here. Off for a peer that passes files on unopened. */
     private val deleteAfterDownload: Boolean = true,
     private val groups: GroupStore = InMemoryGroupStore(),
+    private val storyStore: app.familychat.core.story.StoryStore = app.familychat.core.story.InMemoryStoryStore(),
+    /** Where the photos and videos of statuses are kept, one's own and the ones received. */
+    private val storyDir: File = File(mediaDir.parentFile ?: mediaDir, "stories"),
 ) {
     private val _events = MutableSharedFlow<EngineEvent>(extraBufferCapacity = 512, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     val events: SharedFlow<EngineEvent> = _events
@@ -142,6 +146,13 @@ class MessageEngine(
     }
 
     private fun shutOut(userId: String) = blocked?.contains(userId) == true
+
+    /** Statuses: one's own, and the ones other people sent. Each goes out like a change to a message, one to each person. */
+    val stories = app.familychat.core.story.Stories(self.userId, api, storyStore, scope, dispatcher, clock, storyDir, tempDir,
+        send = { to, c -> queue(ChatMessage(c.id, to, true, c.toJson(), c.sentAt, null, MsgStatus.PENDING, MsgKind.CHANGE)) },
+        shutOut = ::shutOut, emit = { _events.emit(it) }, freeSpace = freeSpace,
+        // A status's photo comes by itself where a chat's photo would; its video waits until someone wants to see it.
+        autoLoad = { it.kind == AttachmentKind.IMAGE && autoDownload(it) })
 
     /** Where call signalling goes. Without it, calls are ignored. */
     @Volatile var calls: app.familychat.core.call.CallSignals? = null
@@ -248,6 +259,8 @@ class MessageEngine(
         }
         jobs = listOf(
             scope.launch { connection.incoming.collect { frame -> guarded("frame") { handle(frame) } } },
+            // A status is over after a day, whether or not anything else happens on this phone.
+            scope.launch { while (isActive) { guarded("stories") { stories.sweep() }; delay(STORY_SWEEP_MS) } },
             scope.launch {
                 connection.state.collect { state ->
                     when (state) {
@@ -757,6 +770,7 @@ class MessageEngine(
     suspend fun leaveGroup(groupId: String): Group = change(groupId, GroupAction.LEFT) { g -> g.withoutMember(self.userId) }
 
     private companion object {
+        const val STORY_SWEEP_MS = 10L * 60 * 1000
         const val HISTORY_MESSAGES = 50
         const val HISTORY_MS = 14L * 24 * 3600 * 1000
         /** How long after bringing someone in their bringer may pass on what was said before (by the server's clock), */
@@ -944,6 +958,7 @@ class MessageEngine(
         flushOutbox()
         flushReceipts()
         resumeDownloads()
+        guarded("stories") { stories.resume() }
         topUpPreKeys()
     }
 
@@ -1569,6 +1584,12 @@ class MessageEngine(
      * someone who is in this chat.
      */
     private suspend fun checkedQuote(chatId: String, peerId: String, q: Quote): Quote? {
+        if (q.story) {
+            // A status is answered to its writer, between the two of them. While it is still here, what it said is
+            // taken from it; once it is gone, its writer still knows what they wrote.
+            if (groupIdOf(chatId) != null || q.sender != self.userId) return null
+            return storyStore.story(q.id)?.takeIf { it.mine }?.quote() ?: q
+        }
         val known = store.find(chatId, q.id)?.takeIf { it.kind == MsgKind.TEXT }
         if (known != null) return known.quote(self.userId)
         val inChat = groupIdOf(chatId)?.let { groups.group(it)?.has(q.sender) == true } ?: (q.sender == peerId || q.sender == self.userId)
@@ -1600,6 +1621,7 @@ class MessageEngine(
         val position = raw.kind == Content.Change.MOVED && raw.value.isNotEmpty()
         if (!kept && !position && raw.id.isNotEmpty() && raw.id.length <= MAX_ID_CHARS) store.enqueueReceipt(senderId, ReceiptKind.DELIVERED, listOf(raw.id))
         val c = raw.sanitized() ?: return
+        if (c.kind in app.familychat.core.story.Stories.KINDS) { stories.onChange(senderId, c, serverTimestamp); return }
         if (c.kind == Content.Change.JOIN) { onJoinAsk(senderId, c); return }
         if (c.kind == Content.Change.JOIN_REFUSED) { if (asked.remove(c.messageId)) _events.emit(EngineEvent.JoinRefused(c.messageId)); return }
         val groupId = c.groupId

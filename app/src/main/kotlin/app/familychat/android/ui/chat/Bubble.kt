@@ -240,7 +240,7 @@ internal fun Bubble(
                 }
                 val quote = m.replyTo
                 if (quote != null && !m.deleted) {
-                    QuoteBlock(quote, m.outgoing && !failed, nameOf(quote.sender), onQuote, Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 4.dp))
+                    QuoteBlock(quote, m.outgoing && !failed, if (quote.story) nameOf(quote.sender) + " · " + stringResource(R.string.story_quote) else nameOf(quote.sender), onQuote, Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 4.dp))
                 }
                 if (att != null && !m.deleted) AttachmentBody(m, fg, Modifier.padding(bottom = if (m.body.isEmpty()) 0.dp else 4.dp))
                 val link = remember(m.body, m.preview, m.deleted) { m.shownPreview() }

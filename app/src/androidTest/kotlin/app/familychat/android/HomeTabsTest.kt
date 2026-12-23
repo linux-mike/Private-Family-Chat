@@ -3,6 +3,7 @@ package app.familychat.android
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -23,7 +24,7 @@ import org.junit.Rule
 import org.junit.Test
 import kotlin.test.assertEquals
 
-/** The start page: chats and calls as two tabs, each saying how much is new. */
+/** The start page: chats, status updates and calls as three tabs, each saying how much is new. */
 class HomeTabsTest {
     @get:Rule val compose = createComposeRule()
     private val container get() = ApplicationProvider.getApplicationContext<FamilyChatApp>().container
@@ -60,6 +61,42 @@ class HomeTabsTest {
         compose.onNodeWithText("Chats").performClick()
         compose.waitUntil(5000) { compose.onAllNodesWithContentDescription("New chat").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Chats").assertIsSelected()
+    }
+
+    @Test fun theUpdatesStandBetweenTheChatsAndTheCallsWithRoundButtonsOfTheirOwn() {
+        show()
+        val chats = compose.onNodeWithText("Chats").getUnclippedBoundsInRoot().left
+        val updates = compose.onNodeWithText("Updates").getUnclippedBoundsInRoot().left
+        val calls = compose.onNodeWithText("Calls").getUnclippedBoundsInRoot().left
+        kotlin.test.assertTrue(chats < updates && updates < calls)
+        compose.onNodeWithText("Updates").performClick()
+        compose.waitUntil(5000) { compose.onAllNodesWithContentDescription("Write a status").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Updates").assertIsSelected()
+        compose.onNodeWithContentDescription("Photo or video status").assertIsDisplayed()
+        compose.onNodeWithText("My status").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Write a status").performClick()
+        compose.waitUntil(5000) { compose.onAllNodesWithContentDescription("Post status").fetchSemanticsNodes().isNotEmpty() }
+        androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        compose.waitUntil(5000) { compose.onAllNodesWithContentDescription("Post status").fetchSemanticsNodes().isEmpty() }
+        androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        compose.waitUntil(5000) { compose.onAllNodesWithContentDescription("New chat").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Chats").assertIsSelected()
+    }
+
+    @Test fun theUpdatesTabSaysHowManyPeopleHaveSomethingNew() {
+        runBlocking { container.ready.await() }
+        val run = System.nanoTime(); val now = System.currentTimeMillis()
+        val fresh = app.familychat.core.story.Story("tabs-s1-$run", "tabs-test-anna-$run", false, "new", 0, null, now - 60_000)
+        val another = app.familychat.core.story.Story("tabs-s2-$run", "tabs-test-anna-$run", false, "new too", 0, null, now - 30_000)
+        val looked = app.familychat.core.story.Story("tabs-s3-$run", "tabs-test-ben-$run", false, "seen", 0, null, now - 60_000, seenAt = now)
+        try {
+            runBlocking { listOf(fresh, another, looked).forEach { container.stories.put(it) } }
+            show()
+            // two new statuses of one person are one person with something new; who was looked at does not count
+            compose.waitUntil(5000) { compose.onAllNodesWithContentDescription("Updates, 1 person has something new").fetchSemanticsNodes().isNotEmpty() }
+        } finally {
+            runBlocking { listOf(fresh, another, looked).forEach { container.stories.remove(it.id) } }
+        }
     }
 
     @Test fun backOnTheCallsGoesToTheChatsFirst() {

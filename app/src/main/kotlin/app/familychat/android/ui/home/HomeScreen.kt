@@ -34,6 +34,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.AddIcCall
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.DonutLarge
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material3.SmallFloatingActionButton
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.unit.dp
+import app.familychat.android.ui.status.StatusTab
+import app.familychat.android.ui.status.statusHost
+import app.familychat.core.story.storyOverview
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -74,10 +85,11 @@ import app.familychat.core.net.ConnState
 import kotlinx.coroutines.launch
 
 private const val CHATS = 0
-private const val CALLS = 1
+private const val UPDATES = 1
+private const val CALLS = 2
 
 /**
- * Where the app opens: the chats and the calls, as two tabs at the bottom that can also be swiped between.
+ * Where the app opens: the chats, the status updates and the calls, as three tabs at the bottom that can also be swiped between.
  * Each tab says how much is new in it; the round button starts what the tab is about.
  */
 @Composable
@@ -89,7 +101,13 @@ fun HomeScreen(isAdmin: Boolean, onOpenChat: (String) -> Unit, onNewChat: () -> 
     val all = listedChats()
     val calls by c.messages.calls().collectAsStateWithLifecycle(initialValue = null)
     val seenAt by c.calls.callsSeenAt.collectAsStateWithLifecycle()
-    val pager = rememberPagerState { 2 }
+    val pager = rememberPagerState { 3 }
+    // Status updates: how many people have something new, and what the tab's round buttons start.
+    val stories by c.stories.storiesFlow().collectAsStateWithLifecycle(initialValue = emptyList())
+    val mutedStatus by c.stories.mutedFlow().collectAsStateWithLifecycle(initialValue = emptySet())
+    val blocked by c.blockedIds.collectAsStateWithLifecycle()
+    val newUpdates = remember(stories, mutedStatus, blocked) { storyOverview(stories.filter { it.mine || it.authorId !in blocked }, mutedStatus, System.currentTimeMillis()).unseenPeople }
+    val status = statusHost()
     val scope = rememberCoroutineScope()
     var menu by remember { mutableStateOf(false) }
 
@@ -172,6 +190,9 @@ fun HomeScreen(isAdmin: Boolean, onOpenChat: (String) -> Unit, onNewChat: () -> 
                 Tab(Icons.AutoMirrored.Filled.Chat, stringResource(R.string.tab_chats), unread, stringResource(R.string.tab_unread, unread), pager.currentPage == CHATS) {
                     scope.launch { pager.animateScrollToPage(CHATS) }
                 }
+                Tab(Icons.Filled.DonutLarge, stringResource(R.string.tab_updates), newUpdates, pluralStringResource(R.plurals.tab_updates_new, newUpdates, newUpdates), pager.currentPage == UPDATES) {
+                    scope.launch { pager.animateScrollToPage(UPDATES) }
+                }
                 Tab(Icons.Filled.Call, stringResource(R.string.tab_calls), missed, stringResource(R.string.tab_missed, missed), pager.currentPage == CALLS) {
                     scope.launch { pager.animateScrollToPage(CALLS) }
                 }
@@ -179,7 +200,21 @@ fun HomeScreen(isAdmin: Boolean, onOpenChat: (String) -> Unit, onNewChat: () -> 
         },
         floatingActionButton = {
             val onCalls = pager.currentPage == CALLS
-            if (!archivedView && selected.isEmpty()) FloatingActionButton(onClick = if (onCalls) onNewCall else onNewChat, containerColor = MaterialTheme.colorScheme.secondary, contentColor = MaterialTheme.colorScheme.onSecondary) {
+            if (!archivedView && selected.isEmpty() && pager.currentPage == UPDATES) Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                SmallFloatingActionButton(onClick = status.writeText, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh, contentColor = MaterialTheme.colorScheme.onSurface) {
+                    Icon(Icons.Filled.Edit, stringResource(R.string.story_new_text))
+                }
+                Box {
+                    var from by remember { mutableStateOf(false) }
+                    FloatingActionButton(onClick = { from = true }, containerColor = MaterialTheme.colorScheme.secondary, contentColor = MaterialTheme.colorScheme.onSecondary) {
+                        Icon(Icons.Filled.PhotoCamera, stringResource(R.string.story_new_media))
+                    }
+                    DropdownMenu(from, { from = false }) {
+                        DropdownMenuItem({ Text(stringResource(R.string.story_from_camera)) }, { from = false; status.openCamera() })
+                        DropdownMenuItem({ Text(stringResource(R.string.story_from_gallery)) }, { from = false; status.openGallery() })
+                    }
+                }
+            } else if (!archivedView && selected.isEmpty()) FloatingActionButton(onClick = if (onCalls) onNewCall else onNewChat, containerColor = MaterialTheme.colorScheme.secondary, contentColor = MaterialTheme.colorScheme.onSecondary) {
                 if (onCalls) Icon(Icons.Filled.AddIcCall, stringResource(R.string.new_call)) else Icon(Icons.AutoMirrored.Filled.Chat, stringResource(R.string.new_chat))
             }
         },
@@ -190,7 +225,11 @@ fun HomeScreen(isAdmin: Boolean, onOpenChat: (String) -> Unit, onNewChat: () -> 
             val pick: (String) -> Unit = { id -> selected = if (id in selected) selected - id else selected + id }
             if (archivedView) ChatList(all, selected, pick, onOpenChat, archivedView = true, onShown = { shown = it })
             else HorizontalPager(pager, Modifier.fillMaxSize(), userScrollEnabled = selected.isEmpty()) { page ->
-                if (page == CHATS) ChatList(all, selected, pick, onOpenChat, onOpenArchived = { archivedView = true }, onShown = { shown = it }) else CallsList(onOpenChat = onOpenChat, onNewLink = onNewCallLink)
+                when (page) {
+                    CHATS -> ChatList(all, selected, pick, onOpenChat, onOpenArchived = { archivedView = true }, onShown = { shown = it })
+                    UPDATES -> StatusTab(status)
+                    else -> CallsList(onOpenChat = onOpenChat, onNewLink = onNewCallLink)
+                }
             }
         }
     }

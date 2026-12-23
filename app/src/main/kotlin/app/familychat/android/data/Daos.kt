@@ -640,3 +640,16 @@ abstract class SignalDao {
         return true
     }
 }
+
+@Dao
+interface StoryDao {
+    @Query("SELECT * FROM stories") suspend fun all(): List<StoryEntity>
+    @Query("SELECT * FROM stories") fun flow(): Flow<List<StoryEntity>>
+    @Query("SELECT * FROM stories WHERE id = :id") suspend fun story(id: String): StoryEntity?
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun put(story: StoryEntity)
+    @Query("DELETE FROM stories WHERE id = :id") suspend fun remove(id: String)
+    @Query("SELECT userId FROM story_muted") fun mutedFlow(): Flow<List<String>>
+    @Query("SELECT userId FROM story_muted") suspend fun muted(): List<String>
+    @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun mute(row: StoryMutedEntity)
+    @Query("DELETE FROM story_muted WHERE userId = :userId") suspend fun unmute(userId: String)
+}

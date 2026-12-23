@@ -167,6 +167,7 @@ private suspend fun run(stateFile: File, echo: Boolean) {
                 }
                 is EngineEvent.JoinRefused -> Unit   // it never follows a group's link
                 EngineEvent.MembersChanged -> println("  (member list changed)")
+                EngineEvent.StoriesChanged -> Unit   // it keeps what it is sent for a day and never looks at it
                 EngineEvent.Unauthorized -> { println("removed from this server — stopping"); exitProcess(3) }
             }
             persist()

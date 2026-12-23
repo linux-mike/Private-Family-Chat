@@ -245,7 +245,9 @@ class Media(
      * @throws MediaStorageFullException the disk is too full to take it
      * @throws java.io.IOException the stream ended early
      */
-    fun store(owner: UUID, input: InputStream, declaredSize: Long, readers: Int = 1): UUID {
+    fun store(owner: UUID, input: InputStream, declaredSize: Long, readers: Int = 1,
+              /** A lifetime of its own, in hours (see [purgeExpired]); null: the general one. */
+              keepHours: Int? = null): UUID {
         if (declaredSize < 0 || declaredSize > maxBytes) throw MediaTooLargeException()
         // Cheap early answer, before anything is written; the binding check is under the lock below.
         if (usedBy(owner) + declaredSize > quotaBytes) throw MediaQuotaException()   // uploads on their way count, too
@@ -253,13 +255,13 @@ class Media(
         // limited per member; with that, files being written can never add up to more than the reserve below.
         if (!enter(owner)) throw MediaBusyException()
         try {
-            return storeNow(owner, input, declaredSize, readers)
+            return storeNow(owner, input, declaredSize, readers, keepHours)
         } finally {
             leave(owner)
         }
     }
 
-    private fun storeNow(owner: UUID, input: InputStream, declaredSize: Long, readers: Int): UUID {
+    private fun storeNow(owner: UUID, input: InputStream, declaredSize: Long, readers: Int, keepHours: Int?): UUID {
         // This disk is shared with the database (and with whatever else runs on the machine): never fill it.
         dir.mkdirs()
         if (reserveBytes > 0 && dir.usableSpace - db.tx { c -> promised(c) } - declaredSize < reserveBytes) throw MediaStorageFullException()
@@ -285,8 +287,10 @@ class Media(
                     // One upload at a time per member, so two parallel uploads cannot both slip under the allowance.
                     lockOwner(c, owner)
                     if (used(c, owner) + declaredSize > quotaBytes) throw MediaQuotaException()
-                    c.prepareStatement("INSERT INTO media (id, owner, size, readers) VALUES (?, ?, ?, ?)").use {
-                        it.setObject(1, id); it.setObject(2, owner); it.setLong(3, declaredSize); it.setInt(4, readers); it.executeUpdate()
+                    c.prepareStatement("INSERT INTO media (id, owner, size, readers, expires_at) VALUES (?, ?, ?, ?, now() + make_interval(hours => ?))").use {
+                        it.setObject(1, id); it.setObject(2, owner); it.setLong(3, declaredSize); it.setInt(4, readers)
+                        if (keepHours == null) it.setNull(5, java.sql.Types.INTEGER) else it.setInt(5, keepHours)   // no hours: no lifetime of its own
+                        it.executeUpdate()
                     }
                     Files.move(part.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
                 }
@@ -331,6 +335,17 @@ class Media(
     fun delete(id: UUID) {
         path(id).delete()
         db.tx { c -> c.prepareStatement("DELETE FROM media WHERE id = ?").use { it.setObject(1, id); it.executeUpdate() } }
+    }
+
+    /** Deletes the files whose own lifetime is over, rows and bytes. Returns how many. */
+    fun purgeExpired(): Int {
+        val over = db.tx { c ->
+            c.prepareStatement("SELECT id FROM media WHERE expires_at < now()").use {
+                it.executeQuery().use { rs -> buildList { while (rs.next()) add(rs.getObject(1, UUID::class.java)) } }
+            }
+        }
+        over.forEach { delete(it) }
+        return over.size
     }
 
     /** Deletes files older than [days] days, rows and bytes, and abandoned partial uploads. Returns how many files. */

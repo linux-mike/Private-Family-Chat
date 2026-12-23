@@ -748,4 +748,69 @@
     <string name="saved_some">%1$d of %2$d saved. The others could not be saved.</string>
     <string name="saved_some_not_loaded">%1$d of %2$d saved. The others are not loaded onto this phone yet.</string>
     <string name="saved_none_not_loaded">Nothing saved: these files are not loaded onto this phone yet.</string>
+    <!-- Status updates ("story" in the names, to keep them apart from the status of a message) -->
+    <string name="tab_updates">Updates</string>
+    <plurals name="tab_updates_new">
+        <item quantity="one">Updates, %d person has something new</item>
+        <item quantity="other">Updates, %d people have something new</item>
+    </plurals>
+    <string name="story_mine">My status</string>
+    <string name="story_add_hint">Tap to add a status</string>
+    <string name="story_preparing">Getting ready…</string>
+    <string name="story_sending">Sending…</string>
+    <string name="story_failed">Not sent. Tap to try again.</string>
+    <string name="story_failed_open">Not sent. Tap to see it.</string>
+    <string name="story_recent">Recent updates</string>
+    <string name="story_viewed">Viewed updates</string>
+    <string name="story_muted">Muted updates</string>
+    <string name="story_muted_show">Show muted updates</string>
+    <string name="story_muted_hide">Hide muted updates</string>
+    <string name="story_none">No status updates yet. What your people post here disappears after 24 hours.</string>
+    <string name="story_encrypted">Status updates are end-to-end encrypted.</string>
+    <plurals name="story_count_new">
+        <item quantity="one">%d new update</item>
+        <item quantity="other">%d new updates</item>
+    </plurals>
+    <string name="story_new_text">Write a status</string>
+    <string name="story_new_media">Photo or video status</string>
+    <string name="story_from_camera">Camera</string>
+    <string name="story_from_gallery">Gallery</string>
+    <string name="story_compose_hint">Type a status</string>
+    <string name="story_compose_color">Change the background colour</string>
+    <string name="story_compose_send">Post status</string>
+    <string name="story_close">Close</string>
+    <string name="story_just_now">Just now</string>
+    <plurals name="story_minutes_ago">
+        <item quantity="one">%d minute ago</item>
+        <item quantity="other">%d minutes ago</item>
+    </plurals>
+    <string name="story_today">Today, %s</string>
+    <string name="story_yesterday">Yesterday, %s</string>
+    <string name="story_reply_hint">Reply</string>
+    <string name="story_reply_send">Send reply</string>
+    <string name="story_reply_sent">Reply sent</string>
+    <string name="story_like">Like</string>
+    <string name="story_unlike">Unlike</string>
+    <plurals name="story_views">
+        <item quantity="one">Seen by %d person</item>
+        <item quantity="other">Seen by %d people</item>
+    </plurals>
+    <string name="story_views_none">Nobody has looked at it yet.</string>
+    <string name="story_view_liked">Liked it</string>
+    <string name="story_delete">Delete status</string>
+    <string name="story_delete_confirm">Delete this status? It is also taken from everyone it was sent to.</string>
+    <string name="story_mute">Mute</string>
+    <string name="story_unmute">Unmute</string>
+    <string name="story_mute_confirm">Mute %s\'s status updates? They will no longer appear among the others.</string>
+    <string name="story_unmute_confirm">Show %s\'s status updates among the others again?</string>
+    <string name="story_gone">This status is no longer available.</string>
+    <string name="story_load_failed">Could not be loaded. Tap to try again.</string>
+    <string name="story_unshowable">This status cannot be shown.</string>
+    <string name="story_position">Status %1$d of %2$d</string>
+    <string name="story_next">Next status</string>
+    <string name="story_previous">Previous status</string>
+    <string name="story_not_posted">The status could not be posted.</string>
+    <string name="story_video_too_long">A status video can be up to 60 seconds long.</string>
+    <string name="story_quote">Status</string>
+    <string name="story_photo">Photo</string>
 </resources>

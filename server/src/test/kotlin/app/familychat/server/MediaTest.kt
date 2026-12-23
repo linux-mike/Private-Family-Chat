@@ -157,6 +157,44 @@ class MediaTest {
         }
     }
 
+    @Test fun `a file can be given a lifetime of its own, after which it is deleted, row and bytes`() {
+        val config = TestDb.config()
+        withApp(config = config) { h ->
+            with(h) {
+                val a = join("A"); val b = join("B")
+                val short = http.post("/v1/media") { auth(a.authToken); header("X-Fc-Readers", "5"); header("X-Fc-Keep-Hours", "25"); setBody(ByteArray(2000)) }.id()
+                val usual = http.post("/v1/media") { auth(a.authToken); setBody(ByteArray(3000)) }.id()
+                assertEquals(0, deps.media.purgeExpired(), "its day is not over")
+                assertEquals(HttpStatusCode.OK, http.get("/v1/media/$short") { auth(b.authToken) }.status)
+                // 26 hours later
+                deps.db.tx { c -> c.prepareStatement("UPDATE media SET expires_at = expires_at - interval '26 hours', created_at = created_at - interval '26 hours'").use { it.executeUpdate() } }
+                assertEquals(1, deps.media.purgeExpired())
+                assertEquals(HttpStatusCode.NotFound, http.get("/v1/media/$short") { auth(b.authToken) }.status, "gone, though four of its five readers never fetched it")
+                assertEquals(HttpStatusCode.OK, http.get("/v1/media/$usual") { auth(b.authToken) }.status, "a file without a lifetime of its own stays")
+                assertEquals(listOf(3000L), filesIn(config.mediaDir).map { it.length() })
+                assertEquals(3000, deps.media.usedBy(UUID.fromString(a.userId)), "and gives its allowance back")
+            }
+        }
+    }
+
+    @Test fun `the lifetime asked for is the one kept, to the hour`() = withApp { h ->
+        with(h) {
+            val a = join("A")
+            val id = http.post("/v1/media") { auth(a.authToken); header("X-Fc-Keep-Hours", "25"); setBody(ByteArray(100)) }.id()
+            val hours = deps.db.tx { c -> c.prepareStatement("SELECT extract(epoch FROM (expires_at - created_at)) / 3600 FROM media WHERE id = ?").use {
+                it.setObject(1, UUID.fromString(id)); it.executeQuery().use { rs -> rs.next(); rs.getDouble(1) } } }
+            assertEquals(25.0, hours, 0.01)
+        }
+    }
+
+    @Test fun `a lifetime that makes no sense is refused`() = withApp { h ->
+        with(h) {
+            val a = join("A")
+            for (bad in listOf("0", "-1", "abc", "1.5", "100000"))
+                assertEquals(HttpStatusCode.BadRequest, http.post("/v1/media") { auth(a.authToken); header("X-Fc-Keep-Hours", bad); setBody(ByteArray(10)) }.status, bad)
+        }
+    }
+
     @Test fun `a stream longer or shorter than declared is refused and leaves nothing behind`() {
         val config = TestDb.config()
         withApp(config = config) { h ->

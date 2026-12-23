@@ -276,6 +276,8 @@ sealed interface EngineEvent {
     /** This person asked to join [groupId] with a link that does not (or no longer) open it. */
     data class JoinRefused(val groupId: String) : EngineEvent
     data object MembersChanged : EngineEvent
+    /** A status came, went, was looked at or moved on: what there is to show has changed. */
+    data object StoriesChanged : EngineEvent
     data object Unauthorized : EngineEvent
 }
 

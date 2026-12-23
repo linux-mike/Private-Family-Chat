@@ -1,7 +1,7 @@
 package app.familychat.server
 
 object Migrations {
-    private val files = listOf("V1__init.sql", "V2__media.sql", "V3__media_readers.sql", "V4__last_seen.sql", "V5__blocks.sql", "V6__media_uploads.sql")
+    private val files = listOf("V1__init.sql", "V2__media.sql", "V3__media_readers.sql", "V4__last_seen.sql", "V5__blocks.sql", "V6__media_uploads.sql", "V7__media_expiry.sql")
 
     fun run(db: Db) = db.tx { c ->
         c.createStatement().use { st ->

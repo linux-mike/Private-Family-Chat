@@ -115,7 +115,7 @@ internal fun granted(context: Context, permission: String) = ContextCompat.check
  * deleted by the caller) and whether it is a video. The camera permission must have been given before.
  */
 @Composable
-fun CameraDialog(onDismiss: () -> Unit, onTaken: (File, Boolean) -> Unit) {
+fun CameraDialog(onDismiss: () -> Unit, maxVideoMs: Long = MAX_RECORDING_MS, onTaken: (File, Boolean) -> Unit) {
     val c = container()
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
@@ -166,7 +166,7 @@ fun CameraDialog(onDismiss: () -> Unit, onTaken: (File, Boolean) -> Unit) {
             ShutterDo.START_VIDEO -> if (ready && !busy) {
                 if (!granted(context, Manifest.permission.RECORD_AUDIO)) { microphone.launch(Manifest.permission.RECORD_AUDIO); return }
                 val file = c.files.newScratch(".mp4")
-                val started = session.startVideo(file, sound = true, maxMs = MAX_RECORDING_MS) { failed, durationMs ->
+                val started = session.startVideo(file, sound = true, maxMs = maxVideoMs) { failed, durationMs ->
                     recording = false
                     if (recordingUsable(failed, file.length(), durationMs)) taken(file, true)
                     else { file.delete(); if (failed) toast(R.string.camera_failed) }

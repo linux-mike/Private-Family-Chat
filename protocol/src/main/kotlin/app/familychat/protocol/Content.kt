@@ -82,8 +82,9 @@ const val MAX_QUOTE_CHARS = 280
 /**
  * What a reply answers: enough to show it above the reply, also when the original is not on the phone (any more).
  * [sender] is the user id of who wrote the original; [media] the kind of file it carried (an [AttachmentKind] name), if any.
+ * [story] (since 0.12.0): what is answered is no message but a status of [sender]'s, and [id] is that status.
  */
-@Serializable data class Quote(val id: String, val sender: String, val text: String = "", val media: String? = null) {
+@Serializable data class Quote(val id: String, val sender: String, val text: String = "", val media: String? = null, val story: Boolean = false) {
     fun sanitized(): Quote? {
         if (id.isEmpty() || id.length > 64 || sender.isEmpty() || sender.length > 64) return null
         return copy(text = text.take(MAX_QUOTE_CHARS), media = media?.takeIf { it.length <= 24 })
@@ -250,9 +251,15 @@ sealed interface Content {
                 HISTORY -> takeIf { groupId != null && value.length <= MAX_HISTORY_CHARS }
                 CALL_REACTION -> takeIf { GROUP.matches(messageId) && isCallEmoji(value) }
                 CALL_HAND -> takeIf { GROUP.matches(messageId) && groupId != null }?.copy(value = if (value == "1") "1" else "")
+                // The name of a status ends up in the names of files: letters, digits, "-" and "_" only.
+                STORY -> takeIf { groupId == null && STORY_ID.matches(messageId) }?.let { StoryPost.fromJson(value) }?.let { copy(value = it.toJson()) }
+                STORY_GONE, STORY_SEEN -> takeIf { groupId == null && STORY_ID.matches(messageId) }?.copy(value = "")
+                STORY_LIKE -> takeIf { groupId == null && STORY_ID.matches(messageId) }?.copy(value = if (value == "1") "1" else "")
                 else -> null
             }
         }
+        /** For a [STORY] that passed [sanitized]: what the status shows. */
+        fun story(): StoryPost? = if (kind == STORY) StoryPost.fromJson(value) else null
         /** For a [PIN] that passed [sanitized]: until when the message stays pinned, or null if this takes the pin off. */
         fun pinUntil(): Long? = if (kind == PIN) untilOf(value) else null
         /** For a [VOTE] that passed [sanitized]: the answers chosen, by their place in the poll; none takes the vote back. */
@@ -281,6 +288,17 @@ sealed interface Content {
             const val CALL_REACTION = "creact"
             /** A hand raised ([value] "1") or lowered (empty) in a group's call; [messageId] is the call. */
             const val CALL_HAND = "chand"
+            /**
+             * Since 0.12.0, as are the next three: a status ([StoryPost]) for the receiver to see for a day.
+             * [messageId] is the status, [value] what it shows ([story]). Between two people, never in a group.
+             */
+            const val STORY = "story"
+            /** The writer of the status [messageId] has taken it back. */
+            const val STORY_GONE = "storyx"
+            /** The sender has looked at the status [messageId]. Goes to its writer. */
+            const val STORY_SEEN = "storyv"
+            /** The sender likes the status [messageId] ([value] "1"), or no longer does (empty). Goes to its writer. */
+            const val STORY_LIKE = "storyl"
             const val REACT = "react"
             const val EDIT = "edit"
             const val DELETE = "delete"
