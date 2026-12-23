@@ -16,13 +16,17 @@ fun coordinate(v: Double): String = String.format(Locale.ROOT, "%.6f", v).trimEn
 fun mapAddress(lat: Double, lon: Double): String =
     "https://www.openstreetmap.org/?mlat=${coordinate(lat)}&mlon=${coordinate(lon)}#map=16/${coordinate(lat)}/${coordinate(lon)}"
 
+/** What a place that has no name is called — in the language of the phone that shows it. */
+data class PlaceWords(val place: String = "Location", val live: String = "Live location")
+
 /**
  * A share in plain words: what the message says to an app that does not know about shares, and what the chat
  * list, a notification, a quote and the search go by. [zone]: the times of an event are written as the sender sees them.
+ * [words]: what a place without a name is called.
  */
-fun shareWords(share: Share, zone: ZoneId = ZoneId.systemDefault()): String {
+fun shareWords(share: Share, zone: ZoneId = ZoneId.systemDefault(), words: PlaceWords = PlaceWords()): String {
     share.location?.let { p ->
-        val title = p.name.ifEmpty { if (p.liveUntil != null) "Live location" else "Location" }
+        val title = p.name.ifEmpty { if (p.liveUntil != null) words.live else words.place }
         return "📍 $title\n${mapAddress(p.lat, p.lon)}"
     }
     share.contact?.let { c -> return (listOf("👤 ${c.name}") + c.phones + c.emails).joinToString("\n") }

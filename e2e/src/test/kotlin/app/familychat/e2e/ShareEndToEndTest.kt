@@ -90,6 +90,15 @@ class ShareEndToEndTest {
         assertEquals("going", a.got(b.userId, m.id)!!.answers[b.userId], "an answer to an event that is off changes nothing")
     }
 
+    @Test fun `a place without a name is called by each phone in its own language`() = server {
+        val (a, b) = people("A", "B")
+        a.engine.placeWords = { app.familychat.core.msg.PlaceWords("Standort", "Live-Standort") }
+        b.engine.placeWords = { app.familychat.core.msg.PlaceWords("Localização", "Localização em tempo real") }
+        val place = a.engine.sendShare(b.userId, Share(location = SharedLocation(48.137, 11.575, 12f)))
+        assertTrue(place.body.startsWith("📍 Standort\n"), place.body)
+        eventually { assertTrue(b.got(a.userId, place.id)?.body.orEmpty().startsWith("📍 Localização\n"), b.got(a.userId, place.id)?.body) }
+    }
+
     @Test fun `a place and a contact arrive as they were sent`() = server {
         val (a, b) = people("A", "B")
         val place = a.engine.sendShare(b.userId, Share(location = SharedLocation(48.137, 11.575, 12f, "Marienplatz")))

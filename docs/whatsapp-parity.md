@@ -56,7 +56,7 @@ Each block is one or more releases; backup stays last.
 | 10 | Notifications | separate tones per chat or group, reaction notifications |
 | 11 | Devices and data | move chats to a new phone, storage management, export chat, delete account, linked devices (web, Windows, Linux app), two accounts in one app |
 | 12 | Broadcast lists and channels | |
-| 13 | Languages | English, plus Portuguese and German |
+| 13 | Languages | **done in 0.13.0:** the whole app in English, German and Portuguese (Brazilian wording, shown on every Portuguese phone) · the app follows the phone's language; "App language" in the settings picks another one, and Android 13 and later also list the three on their own "App languages" page · the change is taken at once, without starting the app again: screens, notifications, the names of the notification kinds in Android's settings, and the way times and dates are written · the pages a browser shows — invitation, group link, call link, download — are written in the browser's language · a shared place without a name is called "Location" in each phone's own language |
 | 14 | Backup | last, by the owner's decision |
 
 Not on this list, so not built unless the owner asks: GIFs and stickers, view-once media (and with it screenshot
@@ -176,9 +176,9 @@ blocking for view once), playback speed for voice messages.
 
 | WhatsApp | Here |
 |---|---|
-| Text, photo, video, voice status for 24 hours | text, photo and video done (0.12.0; a video up to 60 seconds, no cutting tool); voice status: 0.12.1 |
+| Text, photo, video, voice status for 24 hours | text, photo and video done (0.12.0; a video up to 60 seconds, no cutting tool); voice status: Status part 2 |
 | Who can see it: all contacts / except… / only… | everyone on the server except blocked people (0.12.0); the choice comes with Privacy (block 8) |
-| Viewers list, replies, likes, mentions, mute a person's status | viewers list, replies, likes and mute done (0.12.0); mentions: 0.12.1 |
+| Viewers list, replies, likes, mentions, mute a person's status | viewers list, replies, likes and mute done (0.12.0); mentions: Status part 2 |
 | Status in groups (2026) | 0.12.1 |
 | The About note (a line under one's name, optionally for 24 hours, with replies) | 0.12.1 |
 
@@ -231,4 +231,4 @@ blocking for view once), playback speed for voice messages.
 | macOS app, iPad app, Wear OS and Apple Watch | owner's exemption |
 | Communities | owner's exemption |
 | Payments, WhatsApp Business (catalogues, business profiles, automated replies) | owner's exemption |
-| Languages: 60 on Android | English first; all text is ready for translation (owner to name languages) |
+| Languages: 60 on Android | English, German and Portuguese (0.13.0), picked in the settings or taken from the phone |

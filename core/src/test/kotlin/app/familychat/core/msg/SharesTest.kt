@@ -9,6 +9,18 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class SharesTest {
+    @Test fun `a place without a name is called by the words of the phone's language`() {
+        val here = Share(location = app.familychat.protocol.SharedLocation(48.137, 11.575))
+        val live = Share(location = app.familychat.protocol.SharedLocation(48.137, 11.575, liveUntil = 5_000_000))
+        assertEquals("📍 Location", shareWords(here).substringBefore('\n'))
+        assertEquals("📍 Live location", shareWords(live).substringBefore('\n'))
+        val german = PlaceWords("Standort", "Live-Standort")
+        assertEquals("📍 Standort", shareWords(here, words = german).substringBefore('\n'))
+        assertEquals("📍 Live-Standort", shareWords(live, words = german).substringBefore('\n'))
+        // a place that has a name keeps it, in any language
+        assertEquals("📍 Marienplatz", shareWords(Share(location = app.familychat.protocol.SharedLocation(48.137, 11.575, name = "Marienplatz")), words = german).substringBefore('\n'))
+    }
+
     private val poll = Poll("When?", listOf("Sat", "Sun", "Never"))
 
     @Test fun `a poll counts who chose which answer, in the order of the answers`() {

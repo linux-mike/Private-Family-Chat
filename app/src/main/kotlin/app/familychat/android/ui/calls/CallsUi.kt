@@ -68,6 +68,7 @@ import app.familychat.core.msg.ChatMessage
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import app.familychat.android.ui.common.inLanguage
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 
@@ -100,8 +101,8 @@ fun callPreview(context: Context, m: ChatMessage): String {
     return if (r.outcome == CallOutcome.ANSWERED) "$title (${callDuration(r.seconds)})" else title
 }
 
-private val timeFmt = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT)
-private val dateFmt = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
+private val timeFmt by inLanguage { DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT) }
+private val dateFmt by inLanguage { DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM) }
 private fun time(ms: Long) = timeFmt.format(Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()))
 
 /** A call in the chat it belongs to. Tapping calls again, the same way. */

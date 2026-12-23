@@ -1,6 +1,10 @@
 package app.familychat.android.ui.settings
 
+import android.os.Build
+import androidx.activity.compose.LocalActivity
 import androidx.compose.material3.Checkbox
+import androidx.compose.ui.platform.testTag
+import app.familychat.android.AppLanguage
 import androidx.compose.ui.platform.LocalResources
 import app.familychat.core.media.MediaClass
 import app.familychat.core.media.NetworkKind
@@ -70,8 +74,8 @@ fun SwitchEntry(title: String, body: String, on: Boolean, onChange: (Boolean) ->
 }
 
 @Composable
-private fun Entry(title: String, value: String? = null, warn: Boolean = false, onClick: (() -> Unit)? = null) {
-    Column(Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).padding(horizontal = 24.dp, vertical = 14.dp)) {
+private fun Entry(title: String, value: String? = null, warn: Boolean = false, tag: String? = null, onClick: (() -> Unit)? = null) {
+    Column(Modifier.fillMaxWidth().then(if (tag != null) Modifier.testTag(tag) else Modifier).then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).padding(horizontal = 24.dp, vertical = 14.dp)) {
         Text(title, style = MaterialTheme.typography.titleMedium)
         if (value != null) Text(value, style = MaterialTheme.typography.bodyMedium,
             color = if (warn) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -145,6 +149,35 @@ fun ThemeDialog(choice: ThemeChoice, onPick: (ThemeChoice) -> Unit, onDismiss: (
         confirmButton = { TextButton(onDismiss) { Text(stringResource(R.string.cancel)) } })
 }
 
+/** What a language is called in the list: each by its own name, so that it is found by whoever speaks only that one. */
+@Composable
+private fun languageName(tag: String) = stringResource(when (tag) {
+    "en" -> R.string.language_en
+    "de" -> R.string.language_de
+    "pt" -> R.string.language_pt
+    else -> R.string.language_system
+})
+
+/** The phone's language, or one of the app's own. The one that is tapped is taken at once ([current]: "" is the phone's). */
+@Composable
+fun LanguageDialog(current: String, onPick: (String) -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.settings_language)) },
+        text = {
+            Column(Modifier.selectableGroup()) {
+                AppLanguage.CHOICES.forEach { tag ->
+                    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("language-" + tag.ifEmpty { "system" })
+                        .selectable(tag == current, role = Role.RadioButton) { onDismiss(); onPick(tag) },
+                        verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(tag == current, onClick = null)
+                        Text(languageName(tag), Modifier.padding(start = 16.dp), style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onDismiss) { Text(stringResource(R.string.cancel)) } })
+}
+
 @Composable
 fun SettingsScreen(onBack: () -> Unit, onWallpaper: () -> Unit = {}) {
     val blockedContainer = container()
@@ -164,6 +197,18 @@ fun SettingsScreen(onBack: () -> Unit, onWallpaper: () -> Unit = {}) {
             val look by theme.choice.collectAsStateWithLifecycle()
             var askTheme by remember { mutableStateOf(false) }
             Entry(stringResource(R.string.settings_theme), stringResource(themeName(look))) { askTheme = true }
+            // Read each time the screen is put together: a new language starts the screen anew.
+            val language = AppLanguage.current(context)
+            var askLanguage by remember { mutableStateOf(false) }
+            val activity = LocalActivity.current
+            if (askLanguage) LanguageDialog(language, onDismiss = { askLanguage = false }, onPick = { tag ->
+                if (tag != language) {
+                    AppLanguage.set(context, tag)
+                    // Since Android 13 the phone starts the screens anew by itself.
+                    if (Build.VERSION.SDK_INT < 33) activity?.recreate()
+                }
+            })
+            Entry(stringResource(R.string.settings_language), languageName(language), tag = "settings-language") { askLanguage = true }
             if (askTheme) ThemeDialog(look, onPick = theme::set, onDismiss = { askTheme = false })
             val chatLook = container().chatLook
             val fontSize by chatLook.fontSize.collectAsStateWithLifecycle()

@@ -13,7 +13,9 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import app.familychat.android.AppLanguage
 import app.familychat.android.FamilyChatApp
+import kotlinx.coroutines.flow.combine
 import app.familychat.android.MainActivity
 import app.familychat.android.R
 import app.familychat.core.net.ConnState
@@ -36,7 +38,7 @@ class ConnectionService : Service() {
     override fun onCreate() {
         super.onCreate()
         val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(CHANNEL, getString(R.string.channel_connection), NotificationManager.IMPORTANCE_MIN).apply { setShowBadge(false) })
+        nm.createNotificationChannel(NotificationChannel(CHANNEL, applicationContext.getString(R.string.channel_connection), NotificationManager.IMPORTANCE_MIN).apply { setShowBadge(false) })
         val type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
         try {
             ServiceCompat.startForeground(this, ID, build(false), type)
@@ -47,7 +49,9 @@ class ConnectionService : Service() {
             return
         }
         scope.launch {
-            (application as FamilyChatApp).container.connState.collect { nm.notify(ID, build(it == ConnState.CONNECTED)) }
+            // Written anew also when the app's language changes: it stays on show for days.
+            (application as FamilyChatApp).container.connState.combine(AppLanguage.changes) { state, _ -> state }
+                .collect { nm.notify(ID, build(it == ConnState.CONNECTED)) }
         }
         // Updates come from the server, not a store. Whoever does not open the app is told with a notification; the
         // updater itself asks the server at most every few hours, and again sooner if it could not be reached.
@@ -62,9 +66,10 @@ class ConnectionService : Service() {
         }
     }
 
+    /** The words come through the app, not this service: on phones before Android 13 only the app carries a picked language. */
     private fun build(connected: Boolean): Notification = NotificationCompat.Builder(this, CHANNEL)
         .setSmallIcon(R.drawable.ic_stat_chat)
-        .setContentTitle(getString(if (connected) R.string.service_connected else R.string.service_connecting))
+        .setContentTitle(applicationContext.getString(if (connected) R.string.service_connected else R.string.service_connecting))
         .setOngoing(true).setSilent(true).setShowWhen(false)
         .setPriority(NotificationCompat.PRIORITY_MIN)
         .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))

@@ -61,6 +61,8 @@ class MainActivity : ComponentActivity() {
     private var inviteCode by mutableStateOf<String?>(null)
     private var chatToOpen by mutableStateOf<String?>(null)
 
+    override fun attachBaseContext(newBase: android.content.Context) = super.attachBaseContext(AppLanguage.wrap(newBase))
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)

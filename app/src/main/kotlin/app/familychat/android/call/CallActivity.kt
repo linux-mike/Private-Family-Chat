@@ -31,6 +31,8 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 class CallActivity : ComponentActivity() {
     private val calls get() = (application as FamilyChatApp).container.calls
+
+    override fun attachBaseContext(newBase: android.content.Context) = super.attachBaseContext(app.familychat.android.AppLanguage.wrap(newBase))
     /** What to do once Android has answered about the microphone and camera. */
     private var afterAsking: ((mic: Boolean, camera: Boolean) -> Unit)? = null
     /** A call is being started: Android may still be asking for the microphone or camera, so there is no call yet. */

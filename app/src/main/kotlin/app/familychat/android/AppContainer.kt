@@ -1,6 +1,7 @@
 package app.familychat.android
 
 import app.familychat.core.msg.ownGroupLink
+import app.familychat.core.msg.PlaceWords
 import app.familychat.core.msg.GroupInvite
 import app.familychat.core.text.mentionedIn
 import app.familychat.core.text.mentionable
@@ -319,6 +320,8 @@ class AppContainer(private val app: Application) {
             autoDownload = { a ->
                 downloadsByItself(a.kind, a.round, a.mime, a.size, networkKind(app), autoDownload.rules.value)
             })
+        // Asked each time: the app's language can change while it runs.
+        engine.placeWords = { PlaceWords(app.getString(R.string.words_location), app.getString(R.string.words_live_location)) }
         val scheduler = Scheduler(scheduled, System::currentTimeMillis, wasSent = { id -> messages.hasOutgoing(id) },
             // nothing is written to someone who is blocked, also not what was set for later before
             send = { m -> m.peerUserId !in chatPrefs.blockedNow() && sendOrRefuse { engine.sendText(m.peerUserId, m.body, id = m.id, mentions = mentionsIn(m.peerUserId, m.body)) } })

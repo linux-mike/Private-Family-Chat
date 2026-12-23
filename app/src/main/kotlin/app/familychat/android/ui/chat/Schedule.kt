@@ -70,10 +70,11 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.ZonedDateTime
+import app.familychat.android.ui.common.inLanguage
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 
-private val dayAndTime = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
+private val dayAndTime by inLanguage { DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT) }
 
 /** A moment as a message set for later shows it: the time alone if it is today, else the day with it. */
 fun scheduleText(at: Long, now: ZonedDateTime = ZonedDateTime.now()): String {

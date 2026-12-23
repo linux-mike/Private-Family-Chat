@@ -164,12 +164,13 @@ import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import app.familychat.android.ui.common.inLanguage
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 
-private val timeFmt = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT)
-private val dateFmt = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
-private val shortDateFmt = DateTimeFormatter.ofLocalizedDate(FormatStyle.SHORT)
+private val timeFmt by inLanguage { DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT) }
+private val dateFmt by inLanguage { DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM) }
+private val shortDateFmt by inLanguage { DateTimeFormatter.ofLocalizedDate(FormatStyle.SHORT) }
 
 private fun day(ms: Long): LocalDate = Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).toLocalDate()
 fun formatTime(ms: Long): String = timeFmt.format(Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()))

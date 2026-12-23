@@ -147,6 +147,9 @@ class MessageEngine(
 
     private fun shutOut(userId: String) = blocked?.contains(userId) == true
 
+    /** What a place without a name is called on this phone. The app sets it to the words of its language. */
+    @Volatile var placeWords: () -> PlaceWords = { PlaceWords() }
+
     /** Statuses: one's own, and the ones other people sent. Each goes out like a change to a message, one to each person. */
     val stories = app.familychat.core.story.Stories(self.userId, api, storyStore, scope, dispatcher, clock, storyDir, tempDir,
         send = { to, c -> queue(ChatMessage(c.id, to, true, c.toJson(), c.sentAt, null, MsgStatus.PENDING, MsgKind.CHANGE)) },
@@ -315,7 +318,7 @@ class MessageEngine(
                           id: String = UUID.randomUUID().toString()): ChatMessage {
         val now = clock()
         val clean = requireNotNull(share.sanitized(now)) { "nothing to share" }
-        val msg = ChatMessage(id, peerUserId, true, shareWords(clean), now, null, MsgStatus.PENDING,
+        val msg = ChatMessage(id, peerUserId, true, shareWords(clean, words = placeWords()), now, null, MsgStatus.PENDING,
             replyTo = replyTo?.sanitized(), forwarded = forwarded, share = clean)
         withContext(dispatcher) { queue(msg) }
         return msg
@@ -1560,7 +1563,7 @@ class MessageEngine(
         // The words beside a share are written here, from the share itself: they then say what the card says (the
         // sender wrote both, and need not have written the same), with the times of an event on this phone's clock.
         val shown = share?.takeIf { kind == MsgKind.TEXT && attachment == null }
-        val msg = ChatMessage(c.id, chatId, false, shown?.let { shareWords(it) } ?: c.body, c.sentAt, serverTimestamp,
+        val msg = ChatMessage(c.id, chatId, false, shown?.let { shareWords(it, words = placeWords()) } ?: c.body, c.sentAt, serverTimestamp,
             if (kind == MsgKind.TEXT && sharedBy == null) MsgStatus.RECEIVED else MsgStatus.RECEIVED_READ, kind, attachment,
             senderUserId = peerId.takeIf { chatId != peerId }, sharedBy = sharedBy,
             mentions = if (kind == MsgKind.TEXT) meant(chatId, c.mentions) else emptyList(),

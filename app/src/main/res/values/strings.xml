@@ -176,6 +176,8 @@
     <string name="map_attribution">© OpenStreetMap contributors</string>
     <string name="map_zoom_in">Zoom in</string>
     <string name="map_zoom_out">Zoom out</string>
+    <string name="words_location">Location</string>
+    <string name="words_live_location">Live location</string>
     <string name="location_title">Location</string>
     <string name="location_show">Show on the map</string>
     <string name="location_send_title">Send location</string>
@@ -322,6 +324,11 @@
     <string name="channel_calls_incoming">Incoming calls</string>
     <string name="channel_calls_ongoing">Ongoing call</string>
     <string name="channel_calls_missed">Missed calls</string>
+    <string name="settings_language">App language</string>
+    <string name="language_system">Phone language</string>
+    <string name="language_en" translatable="false">English</string>
+    <string name="language_de" translatable="false">Deutsch</string>
+    <string name="language_pt" translatable="false">Português</string>
     <string name="settings_theme">Theme</string>
     <string name="theme_dark">Dark</string>
     <string name="theme_light">Light</string>

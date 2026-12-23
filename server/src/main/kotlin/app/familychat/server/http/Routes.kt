@@ -91,28 +91,35 @@ private val ROOM_PROOF = Regex("[0-9a-f]{64}")
 fun Route.apiRoutes(deps: Deps) {
     get("/v1/health") { call.respond(buildJsonObject { put("ok", true) }) }
 
-    /** [script]: the fingerprint of the one script the page may run; none by default. */
-    fun io.ktor.server.application.ApplicationCall.pageHeaders(script: String? = null) {
+    /**
+     * [script]: the fingerprint of the one script the page may run; none by default. Answers which of the pages'
+     * languages the browser asked for — and says so, and that the page depends on it, to anything that keeps copies.
+     */
+    fun io.ktor.server.application.ApplicationCall.pageHeaders(script: String? = null): String {
+        val lang = pageLanguage(request.headers["Accept-Language"])
+        response.header("Content-Language", pageLanguageTag(lang))
+        response.header("Vary", "Accept-Language")
         response.header("X-Content-Type-Options", "nosniff")
         response.header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'" + (script?.let { "; script-src 'sha256-$it'" } ?: ""))
         response.header("Referrer-Policy", "no-referrer")
+        return lang
     }
 
     get("/i/{code}") {
-        call.pageHeaders()
-        call.respondText(InvitePage.render(call.parameters["code"].orEmpty(), io { deps.appFiles.release() }), ContentType.Text.Html)
+        val lang = call.pageHeaders()
+        call.respondText(InvitePage.render(call.parameters["code"].orEmpty(), io { deps.appFiles.release() }, lang), ContentType.Text.Html)
     }
 
     // A group's invitation link: one page for all of them. Which group it is stands after "#", and stays in the browser.
     get("/g/{rest...}") {
-        call.pageHeaders(script = InvitePage.GROUP_SCRIPT_HASH)
-        call.respondText(InvitePage.group(io { deps.appFiles.release() }), ContentType.Text.Html)
+        val lang = call.pageHeaders(script = InvitePage.GROUP_SCRIPT_HASH)
+        call.respondText(InvitePage.group(io { deps.appFiles.release() }, lang), ContentType.Text.Html)
     }
 
     // A call link: one page for all of them, like a group's link.
     get("/c/{rest...}") {
-        call.pageHeaders(script = InvitePage.CALL_SCRIPT_HASH)
-        call.respondText(InvitePage.call(io { deps.appFiles.release() }), ContentType.Text.Html)
+        val lang = call.pageHeaders(script = InvitePage.CALL_SCRIPT_HASH)
+        call.respondText(InvitePage.call(io { deps.appFiles.release() }, lang), ContentType.Text.Html)
     }
 
     // The rooms of call links: who is in one right now. The phones name a room by something only they can work
@@ -146,8 +153,8 @@ fun Route.apiRoutes(deps: Deps) {
     // request chooses what is read.
     get("/download") {
         val release = io { deps.appFiles.release() } ?: throw ApiException(HttpStatusCode.NotFound, "not_found", "no app is offered here")
-        call.pageHeaders()
-        call.respondText(InvitePage.download(release), ContentType.Text.Html)
+        val lang = call.pageHeaders()
+        call.respondText(InvitePage.download(release, lang), ContentType.Text.Html)
     }
 
     get("/v1/app/release") {

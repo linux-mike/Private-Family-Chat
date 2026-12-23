@@ -83,16 +83,18 @@ class LiveLocationService : LifecycleService() {
     }
 
     private fun build(until: Long?): Notification {
+        // Through the app, not this service: on phones before Android 13 only the app carries a picked language.
+        val words = applicationContext
         val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(CHANNEL, getString(R.string.channel_live_location), NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) })
+        nm.createNotificationChannel(NotificationChannel(CHANNEL, words.getString(R.string.channel_live_location), NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) })
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val stop = PendingIntent.getService(this, 1, Intent(this, LiveLocationService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_chat)
-            .setContentTitle(getString(R.string.live_notification_title))
-            .setContentText(if (until != null) getString(R.string.location_live_until, clockTime(until)) else getString(R.string.location_live_ended))
+            .setContentTitle(words.getString(R.string.live_notification_title))
+            .setContentText(if (until != null) words.getString(R.string.location_live_until, clockTime(until)) else words.getString(R.string.location_live_ended))
             .setOngoing(true).setOnlyAlertOnce(true).setContentIntent(open)
-            .addAction(0, getString(R.string.location_stop), stop)
+            .addAction(0, words.getString(R.string.location_stop), stop)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .build()
     }
