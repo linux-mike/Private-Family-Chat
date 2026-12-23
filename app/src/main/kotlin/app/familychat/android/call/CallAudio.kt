@@ -65,8 +65,9 @@ class CallAudio(private val context: Context) {
     /** The ways the sound can go during this call, and the one it goes now. With more than two there is a choice to offer. */
     val routes = MutableStateFlow<List<AudioRoute>>(emptyList())
     val route = MutableStateFlow<AudioRoute?>(null)
-    /** The call has the camera on: nobody holds it to the ear. */
-    private var loud = false
+    /** The call has the camera on, or a screen is shown in it: nobody holds it to the ear. */
+    var loud = false
+        private set
     /** The tone of a second caller is sounding. */
     /** The tone that tells of a call that waits is sounding. */
     var knocking = false; private set

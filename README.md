@@ -8,13 +8,13 @@ A private messenger for family and friends: an Android app plus a small server t
 - **No Google services, no analytics, no advertising, no AI.**
 - Everything runs on your own machine, in three Docker containers.
 
-What works today (version 0.11.1): one-to-one chats and groups (with permissions, @mentions, admins who can
+What works today (version 0.11.2): one-to-one chats and groups (with permissions, @mentions, admins who can
 delete any message, invitation links with QR code, and recent messages for new members), delivered/read ticks, typing indicator, replies,
 reactions, editing and deleting, starred and pinned messages, photos (with an editor) and videos, files up to
 2 GB, voice messages (with the shape of their sound, speed, a "listened to" mark, and playing on when the chat is
 left), round video notes, location and live location on OpenStreetMap, polls, events, contact cards, voice and
 video calls between two people and in groups (up to 8 people, phone to phone, joinable while they run; with call
-waiting, picture-in-picture, a choice of sound output, emoji and raised hands, and ringing only some of a group), call links and calls set for an event, a Calls
+waiting, picture-in-picture, a choice of sound output, emoji and raised hands, screen sharing, and ringing only some of a group), call links and calls set for an event, a Calls
 tab, notifications with reply, security codes, blocking and reporting, invites by link or QR code with the app
 download, updates from your own server, member administration. What is planned next is listed in
 [docs/whatsapp-parity.md](docs/whatsapp-parity.md).

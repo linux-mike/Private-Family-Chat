@@ -17,6 +17,11 @@ interface CallMedia {
     fun addCandidates(callId: String, peerUserId: String, candidates: List<IceCandidateWire>)
     fun setCamera(callId: String, on: Boolean)
     /**
+     * Sends this phone's screen in place of its camera picture, or stops doing so. False if the screen cannot be
+     * shown: the owner has not allowed it, or the phone refuses.
+     */
+    suspend fun setScreen(callId: String, on: Boolean): Boolean = false
+    /**
      * Opens microphone (and camera) for a call before there is anyone to connect to: a group call starts that way.
      * The connections follow with [createOffer] / [acceptOffer], one per person.
      */
@@ -63,7 +68,9 @@ enum class CallEnd { HUNG_UP, DECLINED, BUSY, NO_ANSWER, MISSED, FAILED }
 /** One of the other people in a group call: [connected] once this phone hears them, [camera] while theirs is on. */
 data class CallMember(val userId: String, val connected: Boolean = false, val camera: Boolean = false,
                       /** They have raised their hand: they want to say something. */
-                      val hand: Boolean = false)
+                      val hand: Boolean = false,
+                      /** The picture they send is their screen ([camera] is then true: there is a picture). */
+                      val screen: Boolean = false)
 
 /** Someone in the call sent an emoji, as one waves or claps: it shows for a moment and is not kept. */
 data class CallReaction(val callId: String, val userId: String, val emoji: String, val at: Long)
@@ -97,6 +104,10 @@ data class CallState(
      * [CallPhase.CALLING] this phone is in the room alone and waits for whoever comes with the link.
      */
     val room: Boolean = false,
+    /** This phone shows its screen in the call, in place of its camera ([camera] is then off). */
+    val screen: Boolean = false,
+    /** In a call between two: the picture the other one sends is their screen ([peerCamera] is then true). */
+    val peerScreen: Boolean = false,
 ) {
     val over get() = phase == CallPhase.ENDED
 }

@@ -420,6 +420,13 @@
     <string name="call_waiting_accept">End &amp; accept</string>
     <string name="call_waiting_accept_long">End this call and accept the new one</string>
     <string name="call_more">More</string>
+    <string name="call_screen_share">Share screen</string>
+    <string name="call_screen_stop">Stop sharing</string>
+    <string name="call_screen_yours">You\u2019re sharing your screen</string>
+    <string name="call_screen_theirs">%1$s is sharing their screen</string>
+    <string name="call_screen_failed">Couldn\u2019t share the screen</string>
+    <string name="call_screen_ongoing">Sharing your screen</string>
+    <string name="call_screen_show">Show %1$s\u2019s screen</string>
     <string name="call_react_send">Send %1$s</string>
     <string name="call_hand_raise">Raise hand</string>
     <string name="call_hand_lower">Lower hand</string>

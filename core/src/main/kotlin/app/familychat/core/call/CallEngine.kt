@@ -423,10 +423,62 @@ class CallEngine(
         val c = current
         if (c?.groupId != null) group.setCamera(on)
         else if (c != null && c.camera != on) {
-            _state.value = c.copy(camera = on)
+            _state.value = dropScreen(c).copy(camera = on)
             if (mediaOpen) media.setCamera(c.callId, on)
             if (c.phase != CallPhase.RINGING_HERE) signal(c.peerUserId, CallSignal.MEDIA, c.callId, video = on)
         }
+    }
+
+    /**
+     * Shows this phone's screen to the others in the call, in place of its camera, or stops. Only in a call that
+     * runs. False if the screen is not shown afterwards although it was asked for.
+     */
+    suspend fun setScreen(on: Boolean): Boolean = whole {
+        val c = current
+        when {
+            c == null || c.over -> !on
+            c.groupId != null -> group.setScreen(on)
+            c.screen == on -> true
+            on -> {
+                if (c.phase != CallPhase.ACTIVE || !mediaOpen || !showScreen(c)) false
+                else { signal(c.peerUserId, CallSignal.MEDIA, c.callId, video = true, screen = true); true }
+            }
+            else -> {
+                val now = hideScreen(c)
+                signal(c.peerUserId, CallSignal.MEDIA, c.callId, video = now.camera)
+                true
+            }
+        }
+    }
+
+    /** Whether this phone's camera was on when it began to show its screen: it comes back when the showing stops. */
+    private var cameraBeforeScreen = false
+
+    /** Puts this phone's screen in the place of its camera picture. False, and nothing changed, if the phone refuses. */
+    internal suspend fun showScreen(c: CallState): Boolean {
+        val shown = try { media.setScreen(c.callId, true) } catch (e: CancellationException) { throw e } catch (e: Exception) { false }
+        if (!shown) return false
+        cameraBeforeScreen = c.camera
+        if (c.camera) media.setCamera(c.callId, false)   // one picture at a time, and no camera running unseen
+        _state.value = c.copy(screen = true, camera = false)
+        return true
+    }
+
+    /** Stops showing this phone's screen; the camera comes back if it was on before. The state as it is afterwards. */
+    internal suspend fun hideScreen(c: CallState): CallState {
+        try { media.setScreen(c.callId, false) } catch (e: CancellationException) { throw e } catch (e: Exception) { }
+        val back = cameraBeforeScreen
+        cameraBeforeScreen = false
+        if (back && mediaOpen) media.setCamera(c.callId, true)
+        return c.copy(screen = false, camera = back).also { _state.value = it }
+    }
+
+    /** For turning the camera on while the screen is shown: the screen goes, and nothing of before comes back. */
+    internal suspend fun dropScreen(c: CallState): CallState {
+        if (!c.screen) return c
+        try { media.setScreen(c.callId, false) } catch (e: CancellationException) { throw e } catch (e: Exception) { }
+        cameraBeforeScreen = false
+        return c.copy(screen = false).also { _state.value = it }
     }
 
     override suspend fun onSignal(fromUserId: String, signal: Content.Call, serverTimestamp: Long, backlog: Boolean) {
@@ -478,7 +530,7 @@ class CallEngine(
                 CallSignal.ICE ->
                     if (mediaOpen) media.addCandidates(c.callId, fromUserId, s.candidates)
                     else if (earlyCandidates.size < MAX_EARLY_CANDIDATES) earlyCandidates += s.candidates
-                CallSignal.MEDIA -> _state.value = c.copy(peerCamera = s.video)
+                CallSignal.MEDIA -> _state.value = c.copy(peerCamera = s.video, peerScreen = s.screen)
                 CallSignal.HANGUP -> finish(when (s.reason) {
                     HangupReason.DECLINED -> CallEnd.DECLINED
                     HangupReason.BUSY -> CallEnd.BUSY
@@ -633,9 +685,9 @@ class CallEngine(
 
     internal suspend fun signal(
         toUserId: String, kind: CallSignal, callId: String, video: Boolean = false, sdp: String? = null,
-        candidates: List<IceCandidateWire> = emptyList(), reason: HangupReason? = null, groupId: String? = null,
+        candidates: List<IceCandidateWire> = emptyList(), reason: HangupReason? = null, groupId: String? = null, screen: Boolean = false,
     ): Boolean = try {
-        send(toUserId, Content.Call(UUID.randomUUID().toString(), callId, kind, video, sdp, candidates, reason, clock(), groupId))
+        send(toUserId, Content.Call(UUID.randomUUID().toString(), callId, kind, video, sdp, candidates, reason, clock(), groupId, screen = screen))
     } catch (e: CancellationException) { throw e } catch (e: Exception) { false }
 
     /**

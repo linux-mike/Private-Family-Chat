@@ -301,6 +301,9 @@ class FakeCallMedia : app.familychat.core.call.CallMedia {
     }
     override fun addCandidates(callId: String, peerUserId: String, candidates: List<app.familychat.protocol.IceCandidateWire>) { log += "ice:" + candidates.joinToString(",") { it.sdp } }
     override fun setCamera(callId: String, on: Boolean) { log += "camera:$on" }
+    /** Whether this phone lets its screen be shown. */
+    @Volatile var screenAllowed = true
+    override suspend fun setScreen(callId: String, on: Boolean): Boolean { if (on && !screenAllowed) return false; log += "screen:$on"; return true }
     override fun close(callId: String) { log += "close" }
     fun fail(callId: String, peerUserId: String) = _events.tryEmit(app.familychat.core.call.MediaEvent.Failed(callId, peerUserId))
 }

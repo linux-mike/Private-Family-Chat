@@ -58,6 +58,8 @@ import kotlinx.coroutines.delay
 import org.webrtc.EglBase
 import org.webrtc.VideoTrack
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.toggleable
@@ -161,8 +163,33 @@ internal fun GroupCallLayout(
             Text(status, color = Color.White.copy(alpha = 0.9f), style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center,
                 modifier = Modifier.semantics { if (s.phase != CallPhase.ACTIVE || reconnecting) liveRegion = LiveRegionMode.Polite })
             if (s.hand && !s.over) Text(stringResource(R.string.call_hand_yours), color = Color.White.copy(alpha = 0.9f), style = MaterialTheme.typography.bodyMedium)
+            // A screen someone shows gets the room; the others stand in a row beneath it. With two screens, the one tapped.
+            val showing = others.filter { it.screen && it.camera && it.connected }
+            var chosen by remember(s.callId) { mutableStateOf<String?>(null) }
+            val spot = showing.firstOrNull { it.userId == chosen } ?: showing.firstOrNull()
+            if (spot != null) Text(stringResource(R.string.call_screen_theirs, names[spot.userId] ?: unknown), color = Color.White.copy(alpha = 0.9f),
+                style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            if (s.screen && !s.over) { Spacer(Modifier.height(8.dp)); ScreenSharingBar() }
 
             if (others.isEmpty()) Spacer(Modifier.weight(1f))
+            else if (spot != null) {
+                Spacer(Modifier.height(12.dp))
+                Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    key(spot.userId) { Tile(spot, names[spot.userId] ?: unknown, avatars[spot.userId] ?: 0, pictures[spot.userId], egl, Modifier.weight(1f).fillMaxWidth(), whole = true) }
+                    val rest = others.filter { it.userId != spot.userId }
+                    if (rest.isNotEmpty()) Row(Modifier.fillMaxWidth().height(116.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (m in rest) key(m.userId) {
+                            val name = names[m.userId] ?: unknown
+                            val alsoShows = m in showing
+                            val say = stringResource(R.string.call_screen_show, name)
+                            Tile(m, name, avatars[m.userId] ?: 0, pictures[m.userId], egl,
+                                Modifier.width(96.dp).fillMaxHeight().then(if (alsoShows) Modifier.clip(RoundedCornerShape(16.dp)).clickable(onClickLabel = say, role = Role.Button) { chosen = m.userId } else Modifier))
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+            }
             else {
                 Spacer(Modifier.height(12.dp))
                 val columns = tileColumns(others.size)
@@ -189,10 +216,12 @@ internal fun GroupCallLayout(
 
 /** One of the others in the call. */
 @Composable
-private fun Tile(m: CallMember, name: String, avatarVersion: Int, picture: VideoTrack?, egl: EglBase?, modifier: Modifier) {
-    Box(modifier.clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = 0.08f)), contentAlignment = Alignment.Center) {
+private fun Tile(m: CallMember, name: String, avatarVersion: Int, picture: VideoTrack?, egl: EglBase?, modifier: Modifier,
+                 /** The picture is a screen and is shown whole. */
+                 whole: Boolean = false) {
+    Box(modifier.testTag("tile-${m.userId}").clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = 0.08f)), contentAlignment = Alignment.Center) {
         val shown = picture?.takeIf { m.camera && m.connected && egl != null }
-        if (shown != null) key(shown) { VideoView(shown, egl!!, mirror = false, overlay = false, modifier = Modifier.fillMaxSize()) }
+        if (shown != null) key(shown) { VideoView(shown, egl!!, mirror = false, overlay = false, modifier = Modifier.fillMaxSize(), fit = whole) }
         else Avatar(m.userId, name, avatarVersion, size = 72.dp)
         if (!m.connected) Text(stringResource(R.string.call_connecting), color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelMedium,
             modifier = Modifier.align(Alignment.TopCenter).padding(top = 10.dp))

@@ -12,6 +12,18 @@ class CallContentTest {
     private fun signal(signal: CallSignal, sdp: String? = null, reason: HangupReason? = null, candidates: List<IceCandidateWire> = emptyList(), callId: String = call) =
         Content.Call("m1", callId, signal, video = true, sdp = sdp, candidates = candidates, reason = reason, sentAt = 1000)
 
+    @Test fun `a signal can say that the picture is the sender's screen, and only where there is a picture`() {
+        val call = "3f2a9c1e-5b7d-4e8a-9f01-23456789abcd"
+        val shown = Content.Call("m1", call, CallSignal.MEDIA, video = true, sentAt = 1, screen = true)
+        assertEquals(true, (WireJson.decodeFromString(Content.serializer(), WireJson.encodeToString(Content.serializer(), shown)) as Content.Call).sanitized()?.screen)
+        assertEquals(false, Content.Call("m1", call, CallSignal.MEDIA, video = false, sentAt = 1, screen = true).sanitized()?.screen, "no picture, no screen")
+        assertEquals(false, Content.Call("m1", call, CallSignal.RINGING, video = true, sentAt = 1, screen = true).sanitized()?.screen, "ringing shows nothing")
+        assertEquals(true, Content.Call("m1", call, CallSignal.OFFER, video = true, sdp = "v=0", sentAt = 1, screen = true).sanitized()?.screen)
+        // a phone that does not know of it yet says nothing about it, and is read as before
+        val old = """{"t":"call","id":"m1","callId":"$call","signal":"MEDIA","video":true,"sentAt":1}"""
+        assertEquals(false, (WireJson.decodeFromString(Content.serializer(), old) as Content.Call).screen)
+    }
+
     @Test fun `a call signal survives the trip through padding`() {
         val offer = signal(CallSignal.OFFER, sdp = "v=0\r\n")
         assertEquals(offer, contentFromPaddedBytes(offer.toPaddedBytes()))

@@ -81,6 +81,9 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Headset
 import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.automirrored.filled.ScreenShare
+import androidx.compose.material.icons.automirrored.filled.StopScreenShare
+import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.filled.PhoneInTalk
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -214,9 +217,17 @@ fun ReactionsOverlay(reactions: SharedFlow<CallReaction>, callId: String, nameOf
     }
 }
 
+/**
+ * Asks to show this phone's screen in the call (true) or stops showing it (false). The call screen's activity sees
+ * to it: Android wants to ask the owner first, each time.
+ */
+val LocalScreenShare = androidx.compose.runtime.staticCompositionLocalOf<((Boolean) -> Unit)?> { null }
+
 /** What the "more" button of a call opens: emoji to send, and — in a group's call — the hand. */
 @Composable
-fun CallMore(group: Boolean, hand: Boolean, onReact: (String) -> Unit, onHand: (Boolean) -> Unit, modifier: Modifier = Modifier) {
+fun CallMore(group: Boolean, hand: Boolean, onReact: (String) -> Unit, onHand: (Boolean) -> Unit, modifier: Modifier = Modifier,
+             /** This phone shows its screen in the call; null: showing the screen is not on offer here. */
+             screen: Boolean? = null, onScreen: (Boolean) -> Unit = {}) {
     Column(modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Color.Black.copy(alpha = 0.55f)).padding(horizontal = 8.dp, vertical = 8.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
             for (e in CALL_EMOJI) {
@@ -230,6 +241,30 @@ fun CallMore(group: Boolean, hand: Boolean, onReact: (String) -> Unit, onHand: (
             Text("✋", fontSize = 22.sp, modifier = Modifier.clearAndSetSemantics { })
             Spacer(Modifier.width(12.dp))
             Text(stringResource(if (hand) R.string.call_hand_lower else R.string.call_hand_raise), color = Color.White, style = MaterialTheme.typography.bodyLarge)
+        }
+        if (screen != null) Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable(role = Role.Button) { onScreen(!screen) }.testTag("call-screen-share")
+            .padding(horizontal = 12.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(if (screen) Icons.AutoMirrored.Filled.StopScreenShare else Icons.AutoMirrored.Filled.ScreenShare, null, tint = Color.White, modifier = Modifier.size(24.dp))
+            Spacer(Modifier.width(12.dp))
+            Text(stringResource(if (screen) R.string.call_screen_stop else R.string.call_screen_share), color = Color.White, style = MaterialTheme.typography.bodyLarge)
+        }
+    }
+}
+
+/** Says that this phone's screen is being shown in the call, with the way to stop it right beside. */
+@Composable
+internal fun ScreenSharingBar(modifier: Modifier = Modifier) {
+    val share = LocalScreenShare.current
+    Row(modifier.clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = 0.14f)).padding(start = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.AutoMirrored.Filled.ScreenShare, null, tint = Color.White, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(10.dp))
+        Text(stringResource(R.string.call_screen_yours), color = Color.White, style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f, fill = false).padding(vertical = 12.dp).semantics { liveRegion = LiveRegionMode.Polite })
+        if (share != null) {
+            Spacer(Modifier.width(4.dp))
+            TextButton(onClick = { share(false) }, modifier = Modifier.testTag("screen-stop"), colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) {
+                Text(stringResource(R.string.call_screen_stop), fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+            }
         }
     }
 }
@@ -277,11 +312,13 @@ private fun SmallCall(s: CallState, calls: Calls) {
     val pictures by calls.media.remoteVideos.collectAsStateWithLifecycle()
     val front by calls.media.frontCamera.collectAsStateWithLifecycle()
     val mine = local?.takeIf { s.camera && !s.over }
-    val theirs = if (s.groupId == null) remote?.takeIf { s.phase == CallPhase.ACTIVE && s.peerCamera }
-        else s.members.firstOrNull { it.camera && it.connected }?.let { pictures[it.userId] }
+    // A screen someone shows comes before a face.
+    val member = s.members.firstOrNull { it.screen && it.camera && it.connected } ?: s.members.firstOrNull { it.camera && it.connected }
+    val theirs = if (s.groupId == null) remote?.takeIf { s.phase == CallPhase.ACTIVE && s.peerCamera } else member?.let { pictures[it.userId] }
+    val whole = theirs != null && (if (s.groupId == null) s.peerScreen else member?.screen == true)
     val shown = theirs ?: mine
     Box(Modifier.fillMaxSize().background(CallBackground), contentAlignment = Alignment.Center) {
-        if (shown != null) key(shown) { VideoView(shown, calls.media.egl, mirror = shown === mine && front, overlay = false, modifier = Modifier.fillMaxSize()) }
+        if (shown != null) key(shown) { VideoView(shown, calls.media.egl, mirror = shown === mine && front, overlay = false, modifier = Modifier.fillMaxSize(), fit = whole) }
         else Icon(Icons.Filled.Call, null, tint = Color.White.copy(alpha = 0.8f), modifier = Modifier.size(40.dp))
     }
 }
@@ -321,8 +358,11 @@ private fun PersonCall(s: CallState, calls: Calls, onAccept: () -> Unit, onCamer
     }
 
     Box(Modifier.fillMaxSize().background(CallBackground)) {
+        // A screen the other person shows is not a face: it is shown whole, and nothing is laid over it — what
+        // stands at its edges matters as much as its middle. It gets the room between the name and the buttons.
+        val watching = theirPicture != null && s.peerScreen
         // The big picture: the other person once they are there, until then one's own camera (as in a mirror).
-        val big = theirPicture ?: myPicture
+        val big = (theirPicture ?: myPicture).takeUnless { watching }
         if (big != null) key(big) { VideoView(big, calls.media.egl, mirror = big === myPicture && front, overlay = false, modifier = Modifier.fillMaxSize()) }
 
         if (big != null) {
@@ -337,16 +377,29 @@ private fun PersonCall(s: CallState, calls: Calls, onAccept: () -> Unit, onCamer
                 Spacer(Modifier.width(6.dp))
                 Text(stringResource(R.string.call_encrypted), color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.labelMedium)
             }
-            Spacer(Modifier.height(if (big == null) 56.dp else 12.dp))
-            if (big == null) { Avatar(s.peerUserId, name, contact?.avatarVersion ?: 0, size = 128.dp); Spacer(Modifier.height(20.dp)) }
-            Text(name, color = Color.White, style = MaterialTheme.typography.headlineMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(if (big == null && !watching) 56.dp else 12.dp))
+            if (big == null && !watching) { Avatar(s.peerUserId, name, contact?.avatarVersion ?: 0, size = 128.dp); Spacer(Modifier.height(20.dp)) }
+            Text(name, color = Color.White, style = if (watching) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium, maxLines = 1,
+                overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(if (watching) 2.dp else 6.dp))
             Text(status, color = Color.White.copy(alpha = 0.9f), style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.semantics { if (s.phase != CallPhase.ACTIVE || reconnecting) liveRegion = LiveRegionMode.Polite })
             if (s.phase == CallPhase.ACTIVE && s.peerCamera.not() && theirPicture == null && myPicture != null)
                 Text(stringResource(R.string.call_their_camera_off), color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.bodyMedium)
+            if (s.phase == CallPhase.ACTIVE && s.peerScreen)
+                Text(stringResource(R.string.call_screen_theirs, name), color = Color.White.copy(alpha = 0.9f), style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            if (s.screen && !s.over) { Spacer(Modifier.height(10.dp)); ScreenSharingBar() }
 
-            Spacer(Modifier.weight(1f))
+            val theirScreen = theirPicture?.takeIf { watching }
+            if (theirScreen != null) {
+                Spacer(Modifier.height(10.dp))
+                key(theirScreen) {
+                    VideoView(theirScreen, calls.media.egl, mirror = false, overlay = false, fit = true,
+                        modifier = Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(12.dp)).testTag("their-screen"))
+                }
+                Spacer(Modifier.height(12.dp))
+            } else Spacer(Modifier.weight(1f))
 
             when {
                 s.over -> Spacer(Modifier.height(72.dp))
@@ -355,8 +408,8 @@ private fun PersonCall(s: CallState, calls: Calls, onAccept: () -> Unit, onCamer
             }
         }
 
-        // One's own picture, small in the corner, once the other person fills the screen.
-        if (theirPicture != null && myPicture != null) key(myPicture) {
+        // One's own picture, small in the corner, once the other person fills the screen. (Not over a screen they show.)
+        if (theirPicture != null && myPicture != null && !watching) key(myPicture) {
             VideoView(myPicture, calls.media.egl, mirror = front, overlay = true,
                 modifier = Modifier.align(Alignment.TopEnd).systemBarsPadding().padding(top = 96.dp, end = 16.dp).size(width = 104.dp, height = 156.dp).clip(RoundedCornerShape(12.dp)))
         }
@@ -375,6 +428,7 @@ internal fun CallControls(s: CallState, calls: Calls, speaker: Boolean, muted: B
     val route by calls.audio.route.collectAsStateWithLifecycle()
     var choosing by remember(s.callId) { mutableStateOf(false) }
     var more by remember(s.callId) { mutableStateOf(false) }
+    val share = LocalScreenShare.current
     // Emoji and hands are for a call in which someone is there to see them.
     val extras = s.phase == CallPhase.ACTIVE
     val choice = routes.size > 2
@@ -382,7 +436,8 @@ internal fun CallControls(s: CallState, calls: Calls, speaker: Boolean, muted: B
     val small = s.camera && extras
     Column(Modifier.fillMaxWidth()) {
         if (more && extras) {
-            CallMore(group = s.groupId != null, hand = s.hand, onReact = { calls.react(it); more = false }, onHand = { calls.setHand(it); more = false })
+            CallMore(group = s.groupId != null, hand = s.hand, onReact = { calls.react(it); more = false }, onHand = { calls.setHand(it); more = false },
+                screen = if (share != null) s.screen else null, onScreen = { share?.invoke(it); more = false })
             Spacer(Modifier.height(8.dp))
         }
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(Color.Black.copy(alpha = 0.35f)).padding(vertical = 12.dp),
@@ -469,7 +524,9 @@ internal fun Toggle(icon: ImageVector, description: String, on: Boolean, small: 
 
 /** A moving picture from the camera or from the other phone. */
 @Composable
-internal fun VideoView(track: VideoTrack, egl: EglBase, mirror: Boolean, overlay: Boolean, modifier: Modifier) {
+internal fun VideoView(track: VideoTrack, egl: EglBase, mirror: Boolean, overlay: Boolean, modifier: Modifier,
+                       /** Shown whole, with dark at the sides if need be, where a camera picture fills its place and loses its edges. */
+                       fit: Boolean = false) {
     AndroidView(
         factory = { context ->
             SurfaceViewRenderer(context).apply {
@@ -480,7 +537,7 @@ internal fun VideoView(track: VideoTrack, egl: EglBase, mirror: Boolean, overlay
                 runCatching { track.addSink(this) }
             }
         },
-        update = { it.setMirror(mirror) },
+        update = { it.setMirror(mirror); it.setScalingType(if (fit) RendererCommon.ScalingType.SCALE_ASPECT_FIT else RendererCommon.ScalingType.SCALE_ASPECT_FILL) },
         onRelease = { view -> runCatching { track.removeSink(view) }; view.release() },   // the track may be gone already
         modifier = modifier,
     )

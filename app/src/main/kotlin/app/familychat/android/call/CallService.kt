@@ -133,9 +133,11 @@ class CallNotifier(private val context: Context, private val container: AppConta
                 CallPhase.CALLING -> if (s.room) R.string.call_link_waiting else R.string.call_calling
                 CallPhase.RINGING_THERE -> R.string.call_ringing
                 CallPhase.CONNECTING -> R.string.call_connecting
-                else -> if (s.video) R.string.call_ongoing_video else R.string.call_ongoing_voice
+                else -> if (s.screen) R.string.call_screen_ongoing else if (s.video) R.string.call_ongoing_video else R.string.call_ongoing_voice
             }))
             .setStyle(NotificationCompat.CallStyle.forOngoingCall(who, act(CallActionReceiver.HANG_UP)).setIsVideo(s.video))
+        // Whoever shows their screen is somewhere else than on the call screen: it can be stopped from here.
+        if (s.screen) b.addAction(NotificationCompat.Action.Builder(null, context.getString(R.string.call_screen_stop), act(CallActionReceiver.STOP_SCREEN)).build())
         val since = s.connectedAt
         if (since != null) b.setWhen(since).setUsesChronometer(true).setShowWhen(true) else b.setShowWhen(false)
         return b.build()
@@ -187,12 +189,21 @@ class CallService : Service() {
             if (granted(this, Manifest.permission.RECORD_AUDIO)) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             if (granted(this, Manifest.permission.CAMERA)) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
         }
+        // Showing the screen is named only while it is shown (or about to be: the owner has just said yes to Android's
+        // question) — Android refuses the name at any other time.
+        val screen = Build.VERSION.SDK_INT >= 29 && calls.showsScreen
+        var saysScreen = false
         try {
-            ServiceCompat.startForeground(this, ONGOING_ID, n, types)
+            ServiceCompat.startForeground(this, ONGOING_ID, n, if (screen) types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else types)
+            saysScreen = screen
         } catch (e: RuntimeException) {
-            // Refused as asked (started while not in front): go on with the plain call kind, or without.
-            runCatching { ServiceCompat.startForeground(this, ONGOING_ID, n, if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL else 0) }
+            // Refused as asked (the screen may not be shown; or started while not in front): without the screen, and
+            // failing that with the plain call kind, or without.
+            val plain = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL else 0
+            if (!screen || runCatching { ServiceCompat.startForeground(this, ONGOING_ID, n, types) }.isFailure)
+                runCatching { ServiceCompat.startForeground(this, ONGOING_ID, n, plain) }
         }
+        calls.serviceStarted(saysScreen)
         // From here on it follows the call: who it is with and how it stands, and it ends with the call.
         if (watching == null) watching = scope.launch {
             calls.state.collect { s ->
@@ -222,6 +233,7 @@ class CallActionReceiver : BroadcastReceiver() {
             DECLINE -> calls.decline()
             HANG_UP -> calls.hangUp()
             MUTE -> calls.media.setMuted(!calls.media.muted.value)
+            STOP_SCREEN -> calls.stopScreen()
         }
     }
 
@@ -230,5 +242,7 @@ class CallActionReceiver : BroadcastReceiver() {
         const val HANG_UP = "app.familychat.android.CALL_HANG_UP"
         /** The microphone button of the small window: off, or on again. */
         const val MUTE = "app.familychat.android.CALL_MUTE"
+        /** Stops showing this phone's screen in the call. */
+        const val STOP_SCREEN = "app.familychat.android.CALL_STOP_SCREEN"
     }
 }

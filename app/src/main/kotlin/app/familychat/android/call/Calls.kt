@@ -3,6 +3,10 @@ package app.familychat.android.call
 import app.familychat.core.call.GroupCallInfo
 import android.app.Application
 import android.content.Context
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.CompletableDeferred
+import android.os.Build
+import android.content.Intent
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
 import app.familychat.android.AppContainer
@@ -39,6 +43,8 @@ class Calls(private val app: Application, private val container: AppContainer) {
     fun callsSeen(newest: Long) { if (newest > callsSeenAt.value) { prefs.edit().putLong(KEY_CALLS_SEEN, newest).apply(); callsSeenAt.value = newest } }
 
     val media = RtcMedia(app, turn = { container.api.turn() }, alwaysRelay = { alwaysRelay.value })
+    // (Android can end the showing of the screen by itself: the call, and with it the other phones, are told.)
+    init { media.onScreenEnded = { stopScreen() } }
     val audio = CallAudio(app)
     val notifier = CallNotifier(app, container)
     /** The call this phone is in; for a moment after it ended, the ended call. */
@@ -102,6 +108,43 @@ class Calls(private val app: Application, private val container: AppContainer) {
     fun react(emoji: String) { container.scope.launch { engine?.react(emoji) } }
     /** Raises or lowers this phone's hand in a group's call. */
     fun setHand(up: Boolean) { container.scope.launch { engine?.setHand(up) } }
+
+    /** Android's pass for the screen was just given, and the call service has to say so before it can be used. */
+    @Volatile private var screenPending = false
+    /** Whether the call service has to name the showing of the screen among what it does. */
+    val showsScreen: Boolean get() = screenPending || state.value?.let { it.screen && !it.over } == true
+    @Volatile private var serviceSaid: CompletableDeferred<Boolean>? = null
+    /** The call service has shown itself to Android; [withScreen]: naming the showing of the screen was accepted. */
+    internal fun serviceStarted(withScreen: Boolean) { serviceSaid?.complete(withScreen) }
+    /**
+     * Has the call service name the showing of the screen: Android lets the screen be captured only while a service
+     * that says so is running. True once Android has accepted that.
+     */
+    internal var screenService: suspend () -> Boolean = {
+        if (Build.VERSION.SDK_INT < 29) true
+        else {
+            val was = screenPending
+            val said = CompletableDeferred<Boolean>()
+            serviceSaid = said; screenPending = true
+            try { CallService.start(app); withTimeoutOrNull(4_000) { said.await() } == true }
+            finally { serviceSaid = null; screenPending = was }
+        }
+    }
+    /**
+     * Shows this phone's screen in the call; [grant] is Android's pass for it, which the owner just gave.
+     * False if the screen is not shown.
+     */
+    suspend fun shareScreen(grant: Intent): Boolean {
+        val e = engine ?: return false
+        if (state.value?.let { !it.over && it.phase == CallPhase.ACTIVE } != true) return false
+        screenPending = true
+        try {
+            if (!screenService()) return false
+            media.screenGrant = grant
+            return e.setScreen(true)
+        } finally { media.screenGrant = null; screenPending = false }
+    }
+    fun stopScreen() { container.scope.launch { engine?.setScreen(false) } }
 
     /** A call began to wait here, or stopped. */
     private fun knocked(before: CallState?, k: CallState?) {
@@ -170,7 +213,12 @@ class Calls(private val app: Application, private val container: AppContainer) {
         }
         // A camera that goes on moves the sound to the loudspeaker: nobody holds a video call to the ear.
         if (s.camera && before?.callId == s.callId && !before.camera) audio.loud()
+        // So does a screen that is shown, one's own or someone else's: it is looked at, not held to the ear (where
+        // the phone would also turn its own screen dark).
+        if (s.showsAScreen() && before?.callId == s.callId && !before.showsAScreen()) audio.loud()
     }
+
+    private fun CallState.showsAScreen() = !over && (screen || peerScreen || members.any { it.screen })
 
     private fun ended(before: CallState?, s: CallState) {
         audio.stopRinging(); audio.stopTone()

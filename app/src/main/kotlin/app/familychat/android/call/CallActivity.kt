@@ -43,6 +43,22 @@ class CallActivity : ComponentActivity() {
         then?.invoke(has(Manifest.permission.RECORD_AUDIO), has(Manifest.permission.CAMERA))
     }
 
+    /** Android's own question whether the screen may be shown; a yes comes with a pass that is good for one showing. */
+    private val askScreen = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val pass = result.data?.takeIf { result.resultCode == RESULT_OK } ?: return@registerForActivityResult   // "no" needs no word
+        lifecycleScope.launch { if (!calls.shareScreen(pass)) Toast.makeText(this@CallActivity, R.string.call_screen_failed, Toast.LENGTH_LONG).show() }
+    }
+
+    /** "Share screen" and "Stop sharing". */
+    private fun screen(on: Boolean) {
+        if (!on) { calls.stopScreen(); return }
+        runCatching {
+            val ask = getSystemService(android.media.projection.MediaProjectionManager::class.java).createScreenCaptureIntent()
+            // (Being asked is not leaving the call: it must not shrink into its small window.)
+            askScreen.launch(ask.addFlags(Intent.FLAG_ACTIVITY_NO_USER_ACTION))
+        }.onFailure { Toast.makeText(this, R.string.call_screen_failed, Toast.LENGTH_LONG).show() }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(true); setTurnScreenOn(true) }
@@ -58,11 +74,13 @@ class CallActivity : ComponentActivity() {
                 androidx.compose.runtime.LaunchedEffect(shrinks, muted) { runCatching { setPictureInPictureParams(smallWindow(shrinks)) } }
                 // (Where the phone has no small window, or it is switched off for this app, Back leaves the screen as ever.)
                 androidx.activity.compose.BackHandler(enabled = shrinks && !small.value) { if (!shrink()) moveTaskToBack(true) }
-                CallScreen(state, calls, starting = starting.value, pip = small.value,
-                    onAccept = ::accept,
-                    onCamera = ::camera,
-                    onGone = { finishAndRemoveTask() },   // a finished call leaves no card in Recents that would dial again
-                    onReply = ::reply)
+                androidx.compose.runtime.CompositionLocalProvider(LocalScreenShare provides ::screen) {
+                    CallScreen(state, calls, starting = starting.value, pip = small.value,
+                        onAccept = ::accept,
+                        onCamera = ::camera,
+                        onGone = { finishAndRemoveTask() },   // a finished call leaves no card in Recents that would dial again
+                        onReply = ::reply)
+                }
             }
         }
         if (startsCall(intent, restored = savedInstanceState != null) || answersCall(intent, restored = savedInstanceState != null)) handle(intent)

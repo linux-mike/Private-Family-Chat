@@ -426,6 +426,8 @@ sealed interface Content {
         val sentAt: Long,
         val groupId: String? = null,
         val members: List<String> = emptyList(),
+        /** Since 0.11.2: the picture [video] speaks of is the sender's screen, not their camera. */
+        val screen: Boolean = false,
     ) : Content {
         /** This signal as far as it can be trusted, or null if it says nothing usable. */
         fun sanitized(): Call? {
@@ -439,7 +441,8 @@ sealed interface Content {
                 CallSignal.HANGUP -> if (reason == null) return null
                 CallSignal.RINGING, CallSignal.MEDIA -> Unit
             }
-            return copy(candidates = usable, members = members.asSequence().filter { ID.matches(it) }.distinct().take(MAX_CALL_PEOPLE).toList())
+            return copy(candidates = usable, members = members.asSequence().filter { ID.matches(it) }.distinct().take(MAX_CALL_PEOPLE).toList(),
+                screen = screen && video && (signal == CallSignal.OFFER || signal == CallSignal.ANSWER || signal == CallSignal.MEDIA))
         }
 
         private companion object { val ID = Regex("[0-9a-fA-F-]{36}") }

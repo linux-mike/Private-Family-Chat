@@ -30,6 +30,7 @@ import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.RtpSender
 import org.webrtc.RtpTransceiver
+import org.webrtc.ScreenCapturerAndroid
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.SurfaceTextureHelper
@@ -45,6 +46,8 @@ import kotlin.coroutines.resumeWithException
 private const val TAG = "RtcMedia"
 /** Ways to reach this phone are collected for this long and then sent together. */
 private const val CANDIDATE_BATCH_MS = 150L
+/** How often the picture of a screen on which nothing moves is sent again. */
+private const val STILL_SCREEN_MS = 1_000L
 /** How long a relay pass is used again before a new one is fetched (it is good for six hours). */
 private const val PASS_REUSE_MS = 3_600_000L
 
@@ -60,6 +63,17 @@ internal fun groupCapture(connections: Int): Triple<Int, Int, Int> = when {
     connections <= 1 -> Triple(1280, 720, 30)   // two people: as sharp as a call between two
     connections >= 4 -> Triple(480, 270, 15)
     else -> Triple(640, 360, 24)
+}
+
+/**
+ * How big and how fast this phone's screen is sent, for a screen of [width] x [height] and [connections] others in
+ * the call: small enough to travel, big enough to read what is written on it. Width, height, pictures a second.
+ */
+internal fun screenCapture(width: Int, height: Int, connections: Int): Triple<Int, Int, Int> {
+    val short = if (connections >= 4) 540 else 720
+    val scale = minOf(1f, short.toFloat() / minOf(width, height).coerceAtLeast(1))
+    fun even(v: Float) = ((v + 0.5f).toInt() / 2 * 2).coerceAtLeast(2)
+    return Triple(even(width * scale), even(height * scale), if (connections >= 4) 10 else 15)
 }
 
 internal fun groupRelayUrls(urls: List<String>): List<String> = urls.filterNot { "transport=tcp" in it.lowercase() }
@@ -112,6 +126,12 @@ class RtcMedia(
         var capturing = false
         /** What the camera was last started with. */
         var format: Triple<Int, Int, Int>? = null
+        /** This phone's screen, while it is shown in place of the camera picture. */
+        var screen: Screen? = null
+    }
+    private class Screen(val capturer: ScreenCapturerAndroid, val helper: SurfaceTextureHelper, val source: VideoSource, val track: VideoTrack, var format: Triple<Int, Int, Int>) {
+        /** Sends the picture again while nothing on the screen moves. */
+        var again: java.util.concurrent.ScheduledFuture<*>? = null
     }
     /** The connections of the call, by the member id of the other phone. */
     private val legs = LinkedHashMap<String, Leg>()
@@ -198,10 +218,13 @@ class RtcMedia(
         all.forEach { it.flush?.cancel(false) }
         localVideo.value = null; remoteVideo.value = null; remoteVideos.value = emptyMap(); reconnecting.value = false; muted.value = false; frontCamera.value = true
         val mine = local; local = null
+        val shown = mine?.screen; mine?.screen = null
+        if (shown != null) { watchScreen(false); shown.again?.cancel(false); runCatching { shown.capturer.stopCapture() } }   // the screen is let go at once
         // The views on screen let go of the pictures on the main thread; give them a moment before the pictures go.
         thread.schedule({
             runCatching { mine?.capturer?.let { if (mine.capturing) it.stopCapture(); it.dispose() } }
             all.forEach { l -> runCatching { l.pc.dispose() } }   // also ends the tracks they carried
+            shown?.let { s -> runCatching { s.capturer.dispose() }; runCatching { s.helper.dispose() }; runCatching { s.track.dispose() }; runCatching { s.source.dispose() } }
             runCatching { mine?.helper?.dispose() }
             runCatching { mine?.videoSource?.dispose() }
             runCatching { mine?.audioSource?.dispose() }
@@ -216,6 +239,109 @@ class RtcMedia(
             override fun onCameraSwitchDone(front: Boolean) { frontCamera.value = front }
             override fun onCameraSwitchError(error: String?) { Log.w(TAG, "camera switch failed: $error") }
         })
+    }
+
+    /** Android's pass for showing the screen, given by the owner a moment ago. Good for one showing. */
+    @Volatile var screenGrant: android.content.Intent? = null
+    /** Android itself ended the showing of the screen (its own "stop" was pressed, the phone was locked). */
+    @Volatile var onScreenEnded: (() -> Unit)? = null
+
+    override suspend fun setScreen(callId: String, on: Boolean): Boolean = withContext(onThread) {
+        val mine = local
+        if (current != callId || mine == null) return@withContext false
+        if (!on) { stopScreen(mine); return@withContext true }
+        if (mine.screen != null) return@withContext true
+        val grant = screenGrant ?: return@withContext false
+        screenGrant = null   // Android takes a pass once
+        val f = factory()
+        val source = f.createVideoSource(true)
+        val helper = SurfaceTextureHelper.create("fc-screen", egl.eglBaseContext)
+        var capturer: ScreenCapturerAndroid? = null
+        val made = ScreenCapturerAndroid(grant, object : android.media.projection.MediaProjection.Callback() {
+            // Android ended it: its own "stop" was pressed, the phone was locked, another app took the screen.
+            override fun onStop() = post { if (capturer != null && local?.screen?.capturer === capturer) onScreenEnded?.invoke() }
+        })
+        capturer = made
+        val format = screenFormat()
+        try {
+            // Each picture goes out with the time it goes out at: one that is sent again (see below) would else
+            // carry the time of its first sending.
+            val out = source.capturerObserver
+            made.initialize(helper, context.applicationContext, object : org.webrtc.CapturerObserver {
+                override fun onCapturerStarted(success: Boolean) = out.onCapturerStarted(success)
+                override fun onCapturerStopped() = out.onCapturerStopped()
+                override fun onFrameCaptured(frame: org.webrtc.VideoFrame) = out.onFrameCaptured(org.webrtc.VideoFrame(frame.buffer, frame.rotation, System.nanoTime()))
+            })
+            made.startCapture(format.first, format.second, format.third)
+        } catch (e: Exception) {   // the call service has not said so, the pass was used before, the phone refuses
+            Log.w(TAG, "the screen could not be shown", e)
+            runCatching { made.dispose() }; runCatching { helper.dispose() }; runCatching { source.dispose() }
+            return@withContext false
+        }
+        val track = f.createVideoTrack("screen", source)
+        val shown = Screen(made, helper, source, track, format)
+        mine.screen = shown
+        for (l in legs.values) runCatching { l.videoSender?.setTrack(track, false) }
+        tune()
+        watchScreen(true)
+        // Android hands over a picture only when something on the screen changes. Whoever comes into the call later,
+        // or lost a picture on the way, would look at nothing until then: the last one is sent again and again.
+        shown.again = thread.scheduleWithFixedDelay({ if (local?.screen === shown) runCatching { helper.forceFrame() } }, STILL_SCREEN_MS, STILL_SCREEN_MS, TimeUnit.MILLISECONDS)
+        true
+    }
+
+    private fun stopScreen(mine: Local) {
+        val s = mine.screen ?: return
+        mine.screen = null
+        watchScreen(false); s.again?.cancel(false)
+        for (l in legs.values) runCatching { l.videoSender?.setTrack(mine.video, false) }
+        runCatching { s.capturer.stopCapture() }
+        tune()
+        thread.schedule({ runCatching { s.capturer.dispose() }; runCatching { s.helper.dispose() }; runCatching { s.track.dispose() }; runCatching { s.source.dispose() } }, 300, TimeUnit.MILLISECONDS)
+    }
+
+    private fun screenFormat(): Triple<Int, Int, Int> {
+        val (w, h) = if (android.os.Build.VERSION.SDK_INT >= 30)
+            context.getSystemService(android.view.WindowManager::class.java).maximumWindowMetrics.bounds.let { it.width() to it.height() }
+            else context.resources.displayMetrics.let { it.widthPixels to it.heightPixels }
+        return screenCapture(w, h, legs.size)
+    }
+
+    /** The screen was turned, or the call grew or shrank: the picture of the screen follows. */
+    private fun fitScreen() {
+        val s = local?.screen ?: return
+        val f = screenFormat()
+        if (f != s.format) runCatching { s.capturer.changeCaptureFormat(f.first, f.second, f.third); s.format = f }
+    }
+
+    private val turning = object : android.hardware.display.DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) {}
+        override fun onDisplayRemoved(displayId: Int) {}
+        override fun onDisplayChanged(displayId: Int) { if (displayId == android.view.Display.DEFAULT_DISPLAY) post { fitScreen() } }
+    }
+    /**
+     * A screen that goes dark — switched off, locked, run out — ends the showing: nothing of a locked phone (what
+     * arrives on it, how it is unlocked) is to go out. Newer Android sees to that itself; older ones do not.
+     */
+    private val dark = object : android.content.BroadcastReceiver() {
+        override fun onReceive(c: Context, intent: android.content.Intent) {
+            if (intent.action == android.content.Intent.ACTION_SCREEN_OFF) post { if (local?.screen != null) onScreenEnded?.invoke() }
+        }
+    }
+    private var watching = false
+    /** While the screen is shown: follow its turning, and its going dark. */
+    private fun watchScreen(on: Boolean) {
+        if (watching == on) return
+        watching = on
+        runCatching {
+            val displays = context.getSystemService(android.hardware.display.DisplayManager::class.java)
+            if (on) displays.registerDisplayListener(turning, android.os.Handler(android.os.Looper.getMainLooper())) else displays.unregisterDisplayListener(turning)
+        }
+        runCatching {
+            val app = context.applicationContext
+            if (on) androidx.core.content.ContextCompat.registerReceiver(app, dark, android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_OFF), androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
+            else app.unregisterReceiver(dark)
+        }
     }
 
     private fun camera(on: Boolean) {
@@ -300,14 +426,17 @@ class RtcMedia(
             val sender = l.videoSender ?: return@runCatching
             val p = sender.parameters
             if (p.encodings.isNotEmpty()) {
-                p.encodings[0].maxBitrateBps = if (two) null else if (many) 250_000 else 500_000
-                p.encodings[0].maxFramerate = if (two) null else if (many) 15 else 24
+                // (Writing on a screen needs more than a face does to stay readable; it moves less, so fewer pictures do.)
+                val screen = local?.screen != null
+                p.encodings[0].maxBitrateBps = if (two) null else if (screen) (if (many) 500_000 else 900_000) else if (many) 250_000 else 500_000
+                p.encodings[0].maxFramerate = if (two) null else if (screen) (if (many) 10 else 15) else if (many) 15 else 24
                 sender.parameters = p
             }
         }
         // Changing the size restarts the camera — everyone sees the picture stop for a moment — so only when it must.
         val f = groupCapture(legs.size)
         local?.let { m -> if (m.capturing && m.format != f) runCatching { m.capturer?.changeCaptureFormat(f.first, f.second, f.third); m.format = f } }
+        fitScreen()
     }
 
     private fun open(callId: String, peerUserId: String, servers: List<PeerConnection.IceServer>, video: Boolean): Leg {
@@ -363,7 +492,7 @@ class RtcMedia(
         l = Leg(callId, peerUserId, pc)
         legs[peerUserId] = l
         pc.addTrack(mine.audio, listOf("fc"))
-        l.videoSender = pc.addTrack(mine.video, listOf("fc"))
+        l.videoSender = pc.addTrack(mine.screen?.track ?: mine.video, listOf("fc"))   // whoever comes in while the screen is shown sees it
         if (video) camera(true)
         tune()
         return l
